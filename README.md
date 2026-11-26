@@ -161,3 +161,24 @@ python -m test.smoke_test
 ## 许可证
 
 本项目采用 [Apache License 2.0](LICENSE)。
+
+### Scanned textbooks with section-symbol headings
+
+For textbook TOCs with `§1` sections containing leaf topics numbered `一、`,
+`二、`, etc., implicit exercise discovery operates at the section level.
+Explicit exercise descendants remain authoritative. A matching numbered exercise
+heading excludes preceding numbered exposition; a confirmed set containing only
+one shared question with parenthesized subparts is retained as one exercise.
+When the next section heading is matched on a boundary page, earlier exercise
+headings and questions on that same page are preserved. The first-heading
+fallback applies only when the actual boundary heading could not be matched.
+
+Regression coverage: `python -m unittest test.test_section_symbol_tails` includes
+TOC grouping, explicit descendants, boundary-page questions, numbered exposition,
+shared subparts, and cached-page-to-public-section integration. Section tail
+windows remain bounded; this does not guarantee recovery of OCR mistakes or
+exercise sets beginning before the searched tail window.
+
+Public section titles omit the section symbol (`§`) and trim surrounding
+whitespace. Internal TOC titles and source paths retain their original text for
+heading and answer matching. This also applies to answer-section titles.

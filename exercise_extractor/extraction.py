@@ -367,7 +367,19 @@ def build_section_tree(
                 result["boundary_title"] = boundary.get("title") if boundary else None
                 if boundary and isinstance(boundary.get("page_num"), int):
                     result["boundary_page"] = boundary["page_num"]
-        if "children" in node and len(node["children"]) > 0:
+        # Section-symbol entries own the exercises after their Chinese-numbered
+        # topics. Those topics are exposition, not independent exercise sections.
+        section_topics = node.get("children", [])
+        grouped_topics = bool(
+            use_tail_search
+            and re.match(r"^\s*[*＊]?\s*§\s*\d+\b", title)
+            and section_topics
+            and all(re.match(r"^[一二三四五六七八九十百]+[、．.]", child["title"].strip().lstrip("*＊"))
+                    and not child.get("children")
+                    and not is_exercise_title(child["title"])
+                    for child in section_topics)
+        )
+        if section_topics and not grouped_topics:
             for idx in range(len(node["children"])):
                 child_node = node["children"][idx]
                 next_child_node = None
@@ -385,7 +397,7 @@ def build_section_tree(
         # 边界页（下一目录节点的起始页）要搜：不少教材把习题印在下一节标题
         # 所在页的顶部（如 §1.1 的习题与 §1.2 的标题同页）。串入的下一节内容
         # 由 extract_exercises 里的“截断到边界标题行”处理。
-        tail_children = node.get("children", [])
+        tail_children = [] if grouped_topics else node.get("children", [])
         skippable_children = [
             child for child in tail_children if is_skippable_title(child["title"])
         ]
@@ -548,6 +560,16 @@ def combine_section_pages(
         walk(section_node)
 
 
+def _truncate_to_heading_with_page(content: str, title: str) -> str:
+    """Keep the active PDF page when discarding prose before a heading."""
+    trimmed = truncate_to_section_heading(content, title)
+    if trimmed == content:
+        return content
+    removed = content[:len(content) - len(trimmed)]
+    pages = re.findall(r"<!--\s*page:\s*(\d+)\s*-->", removed)
+    return page_marker(int(pages[-1])) + "\n" + trimmed if pages else trimmed
+
+
 def extract_exercises(
     sections: list[SectionNode],
     known_sections: set[str] | None = None,
@@ -590,7 +612,7 @@ def extract_exercises(
                 # 节尾防御：小节较短时，节尾区间会前伸到上一节末尾（如把上一节
                 # 习题的最后一题包进来）。找到本小节标题所在行，只取其后的内容。
                 if parent_title:
-                    content = truncate_to_section_heading(content, parent_title)
+                    content = _truncate_to_heading_with_page(content, parent_title)
                 if node.get("_generic_exercise_heading"):
                     from .textbook_regions import truncate_to_generic_exercise_heading
                     content = truncate_to_generic_exercise_heading(content)
@@ -604,13 +626,29 @@ def extract_exercises(
             # 边界防御：区间含下一目录节点的起始页（习题常印在下一节标题所在页
             # 的顶部）。找到边界节点标题行，丢弃其后的内容，避免把下一节的内容
             # 当成本节的习题。
+            boundary_matched = False
             if node.get("boundary_title"):
-                content = truncate_before_heading(content, node["boundary_title"])
+                trimmed = truncate_before_heading(content, node["boundary_title"])
+                boundary_matched = trimmed != content
+                content = trimmed
             # 边界标题写法可能与页内标题不一致：按边界页第一个标题行兜底截断
-            if node.get("boundary_page") and not node.get("_generic_exercise_heading"):
+            if (node.get("boundary_page") and not boundary_matched
+                    and not node.get("_generic_exercise_heading")):
                 content = truncate_before_page_heading(
                     content, node["boundary_page"]
                 )
+            # Scanned section-symbol textbooks have numbered exposition before
+            # their exercise heading. Do not feed that prose into the sequence
+            # validator, which would otherwise reject or mix the actual questions.
+            matched_exercise_heading = False
+            symbol_section = re.match(r"^\s*[*＊]?\s*§\s*(\d+)\b", node["title"])
+            if node.get("implicit") and symbol_section:
+                for line in content.splitlines():
+                    heading = re.match(r"^#+\s*(习题\s*\d+[.．-](\d+)\s*)$", line)
+                    if heading and heading[2] == symbol_section[1]:
+                        matched_exercise_heading = True
+                        content = _truncate_to_heading_with_page(content, heading[1])
+                        break
             if not node.get("implicit"):
                 # OCR 可能把题号行渲染成标题（如 "### 7.5 设氢原子的状态是"），
                 # 还原成题号行，避免丢题、并把后续题目归到错误小节。
@@ -623,7 +661,7 @@ def extract_exercises(
             # （如上一道补充例题的解答尾巴）丢弃，不拼进第一题
             node["exercises"] = split_exercises(
                 content,
-                keep_leading=not node.get("implicit"),
+                keep_leading=matched_exercise_heading or not node.get("implicit"),
                 # 显式习题节点是已知的习题区域，解答里引用"定理 N"不应触发
                 # 小节结尾校验；只有隐式节尾节点（正文中挖题）保留该校验
                 check_section_end=node.get("implicit"),
@@ -631,6 +669,18 @@ def extract_exercises(
                 # 统计候选解答后再决定是否分离。
                 split_solutions=False,
             )
+            # A confirmed exercise set can contain one shared question with
+            # parenthesized subparts and no top-level number (e.g. graph sketching).
+            if (matched_exercise_heading and len(node["exercises"]) == 1
+                    and node["exercises"][0]["number"] == "__preamble__"
+                    and re.search(r"(?m)^\s*[（(]1[）)]", content)
+                    and re.search(r"(?m)^\s*[（(]2[）)]", content)):
+                numbered_content = re.sub(
+                    r"(?m)^(#+[^\n]+\n)\s*", r"\1\n1. ", content, count=1
+                )
+                node["exercises"] = split_exercises(
+                    numbered_content, check_section_end=False, split_solutions=False
+                )
             # 隐式节尾习题节点没有对应目录标题，跳过小节过滤，保留该区间内所有编号题
             if not node.get("implicit"):
                 node["exercises"] = filter_exercises_by_section(
@@ -654,7 +704,7 @@ def extract_exercises(
                     return None
                 # 区域限制性判断：题号要基本连续才算题目区域
                 # （比如某个尾区间里只有零散的编号行，不算习题）
-                if not numbers_are_consecutive(
+                if not (matched_exercise_heading and len(node["exercises"]) == 1) and not numbers_are_consecutive(
                     [e["number"] for e in node["exercises"]]
                 ):
                     return None

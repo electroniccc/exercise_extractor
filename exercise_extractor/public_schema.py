@@ -139,7 +139,7 @@ def public_section_from_node(
     section_path = path or node.get("path") or node.get("_section_path") or node.get("title") or ""
     return {
         "document_name": document_name or node.get("document_name") or "",
-        "title": _public_section_title(node, section_path),
+        "title": _public_section_title(node, section_path).replace("§", "").strip(),
         "path": section_path,
         "has_exercise": True,
         "exercise_page_range": list(node.get("exercise_page_range") or []),
@@ -167,7 +167,7 @@ def public_answer_section_from_node(
     answer_node = {**node, "is_answers": True, "answer_sections": answer_sections}
     return {
         "document_name": document_name or node.get("document_name") or "",
-        "title": node.get("title") or "",
+        "title": str(node.get("title") or "").replace("§", "").strip(),
         "path": path or node.get("path") or node.get("_section_path") or node.get("title") or "",
         "is_answers": True,
         "exercise_page_range": list(node.get("exercise_page_range") or []),
