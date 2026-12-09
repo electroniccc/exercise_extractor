@@ -1,8 +1,30 @@
 """将 LaTeX 文本转换为 Unicode 纯文本，供内部比较使用。"""
 
 from functools import lru_cache
+import re
 
 from pylatexenc.latex2text import LatexNodes2Text
+
+_DISPLAY_MATH_RE = re.compile(r"(?<!\$)\$\$(.+?)\$\$(?!\$)", re.DOTALL)
+
+
+def normalize_display_math(text: str) -> str:
+    """去除 $$ 块级公式内部及前后的多余空格，并保证其独立成段以便 KaTeX 渲染。"""
+    if not text or "$$" not in text:
+        return text
+
+    def _replace(match: re.Match[str]) -> str:
+        formula = match.group(1).strip()
+        if not formula:
+            return ""
+        return f"\n\n$${formula}$$\n\n"
+
+    normalized = _DISPLAY_MATH_RE.sub(_replace, text)
+    normalized = re.sub(r"[ \t]+\n", "\n", normalized)
+    normalized = re.sub(r"\n[ \t]+(?=\$\$)", "\n", normalized)
+    normalized = re.sub(r"\$\$\n\n[ \t]+", "$$\n\n", normalized)
+    normalized = re.sub(r"\n{3,}", "\n\n", normalized)
+    return normalized.strip()
 
 
 @lru_cache(maxsize=1)

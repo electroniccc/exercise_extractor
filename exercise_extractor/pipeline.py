@@ -316,6 +316,7 @@ def iter_sections(
                     keep = True
                 else:
                     keep = merge_analysis_result(node, result)
+                    node_path = f"{node_path.rsplit('/', 1)[0]}/{node['title']}" if "/" in node_path else node["title"]
                 if not keep:
                     logger.info("流式提取丢弃节点: title=%r path=%r", node.get("title"), node_path)
                     continue
@@ -326,17 +327,25 @@ def iter_sections(
                         if emitted is not None:
                             yield emitted
                     continue
-                if not node.get("has_exercise"):
-                    continue
-                if not any(
-                    item.get("number") not in (None, "__preamble__")
-                    for item in node.get("exercises", [])
-                ):
-                    logger.info("流式提取过滤无编号习题节点: title=%r path=%r", node.get("title"), node_path)
-                    continue
-                emitted = emit_node(node, node_path)
-                if emitted is not None:
-                    yield emitted
+                split_nodes = node.pop("_split_nodes", None) or []
+                parent_prefix = node_path.rsplit("/", 1)[0] if "/" in node_path else ""
+                for candidate in [node, *split_nodes]:
+                    candidate_path = (
+                        node_path
+                        if candidate is node
+                        else (f"{parent_prefix}/{candidate['title']}" if parent_prefix else candidate["title"])
+                    )
+                    if not candidate.get("has_exercise"):
+                        continue
+                    if not any(
+                        item.get("number") not in (None, "__preamble__")
+                        for item in candidate.get("exercises", [])
+                    ):
+                        logger.info("流式提取过滤无编号习题节点: title=%r path=%r", candidate.get("title"), candidate_path)
+                        continue
+                    emitted = emit_node(candidate, candidate_path)
+                    if emitted is not None:
+                        yield emitted
         finally:
             ordered_results.close() if hasattr(ordered_results, "close") else None
             events.close() if hasattr(events, "close") else None
@@ -400,33 +409,37 @@ def iter_sections(
                 if args.doc_type == "exampaper" and node.get("_exampaper_extracted") and not node.get("has_exercise"):
                     yield from walk(node.get("children", []), node_path)
                     continue
-                # 与 CLI 的 write_section_markdown 保持同一过滤条件：只把
-                # 至少含一道有效编号习题的节点交给公共 API。某些显式/隐式
-                # 节点可能在切分后仍保留，但只含 preamble 或空题目；这类
-                # 节点不能因为流式路径而出现在 WebUI 中。
-                if not any(
-                    item.get("number") not in (None, "__preamble__")
-                    for item in node.get("exercises", [])
-                ):
-                    logger.info(
-                        "流式提取过滤无编号习题节点: title=%r path=%r",
-                        node.get("title"),
-                        node_path,
+                for candidate in processed_nodes:
+                    candidate_path = (
+                        f"{path}/{candidate['title']}" if path else candidate["title"]
                     )
-                    yield from walk(node.get("children", []), node_path)
-                    continue
-                attach_exercise_bboxes([node], markdown_path)
-                if oss_cfg:
-                    apply_oss_images([node], markdown_path, oss_cfg, oss_cache)
-                if write_outputs_enabled:
-                    write_section_markdown(node, args.output)
-                    write_section_json(
-                        node,
-                        args.output,
-                        path=node_path,
-                        document_name=document_name,
-                    )
-                yield node
+                    candidate["_section_path"] = candidate_path
+                    # 与 CLI 的 write_section_markdown 保持同一过滤条件：只把
+                    # 至少含一道有效编号习题的节点交给公共 API。某些显式/隐式
+                    # 节点可能在切分后仍保留，但只含 preamble 或空题目；这类
+                    # 节点不能因为流式路径而出现在 WebUI 中。
+                    if not any(
+                        item.get("number") not in (None, "__preamble__")
+                        for item in candidate.get("exercises", [])
+                    ):
+                        logger.info(
+                            "流式提取过滤无编号习题节点: title=%r path=%r",
+                            candidate.get("title"),
+                            candidate_path,
+                        )
+                        continue
+                    attach_exercise_bboxes([candidate], markdown_path)
+                    if oss_cfg:
+                        apply_oss_images([candidate], markdown_path, oss_cfg, oss_cache)
+                    if write_outputs_enabled:
+                        write_section_markdown(candidate, args.output)
+                        write_section_json(
+                            candidate,
+                            args.output,
+                            path=candidate_path,
+                            document_name=document_name,
+                        )
+                    yield candidate
             yield from walk(node.get("children", []), node_path)
 
     yield from walk(exercise_sections, "")

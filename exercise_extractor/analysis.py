@@ -312,6 +312,7 @@ def analyze_section(job: AnalysisJob) -> AnalysisResult:
         )
     node = {**job.section, "children": []}
     sections = [node]
+    split_nodes = []
     if job.doc_type == "exercise_book":
         from .exercise_book import extract_exercises
 
@@ -339,7 +340,9 @@ def analyze_section(job: AnalysisJob) -> AnalysisResult:
                 job.section.get("implicit")
             )
         else:
+            retained = sections
             discarded = not sections and bool(job.section.get("implicit"))
+        split_nodes = [item for item in retained if item is not node]
 
     # A one-node textbook analysis can discard an invalid implicit node by
     # removing it from the supplied list. Preserve that result explicitly.
@@ -350,9 +353,14 @@ def analyze_section(job: AnalysisJob) -> AnalysisResult:
     patch = {
         key: value
         for key, value in node.items()
-        if key not in {"title", "has_exercise", "exercise_page_range"}
+        if (
+            key not in {"title", "has_exercise", "exercise_page_range"}
+            or (job.doc_type == "textbook" and key == "title")
+        )
         and (key != "children" or job.doc_type == "exampaper")
     }
+    if split_nodes:
+        patch["_split_nodes"] = split_nodes
     return AnalysisResult(patch=patch, discarded=discarded)
 
 
@@ -456,10 +464,13 @@ def analyze_tree(
         for node in nodes:
             children = prune(node.get("children", []))
             node["children"] = children
+            split_nodes = node.pop("_split_nodes", None)
             if node.pop("_analysis_discarded", False):
                 retained.extend(children)
             else:
                 retained.append(node)
+                if split_nodes:
+                    retained.extend(split_nodes)
         return retained
 
     sections[:] = prune(sections)

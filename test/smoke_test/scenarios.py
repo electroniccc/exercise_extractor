@@ -764,6 +764,206 @@ def test_exampaper_english_ocr_multi_gap() -> None:
           and "[Unabel]" not in items[6]["content"], str(items[4:]))
 
 
+def test_textbook_implicit_review_split() -> None:
+    """隐式节尾搜索中吞并的章末总练习题应拆分为独立小节。"""
+    import copy
+    import re
+    from pathlib import Path
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    import pymupdf
+    from exercise_extractor.analysis import analyze_tree
+    from exercise_extractor.extraction import combine_section_pages, extract_exercises
+    from exercise_extractor.ocr import build_sections
+    from exercise_extractor.public_schema import flatten_public_sections
+
+    fixture = load_scenario("textbook_implicit_review_split.txt")
+    pages = re.split(r"<!-- page: \d+ -->\s*", fixture)[1:]
+    toc = [
+        {
+            "title": "第一章 实数集与函数",
+            "page_num": 1,
+            "children": [{"title": "§4 具有某些特性的函数", "page_num": 1}],
+        },
+        {"title": "第二章 数列极限", "page_num": 3, "children": []},
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / "book.pdf"
+        md_path = Path(tmp) / "markdown"
+        with pymupdf.open() as doc:
+            for page_number, content in enumerate(pages, 1):
+                doc.new_page()
+                page_dir = md_path / f"page_{page_number}"
+                page_dir.mkdir(parents=True)
+                (page_dir / "page.md").write_text(content, encoding="utf-8")
+                (page_dir / "page.json").write_text('{"parsing_res_list": []}', encoding="utf-8")
+                (page_dir / "READY").write_text("ready\n", encoding="utf-8")
+            doc.save(source)
+        args = SimpleNamespace(input=str(source), doc_type="textbook", model_dir=tmp, ocr_cache=tmp)
+        with patch("exercise_extractor.ocr.toc_forge.bookmark_pdf", return_value=SimpleNamespace(toc_tree=toc)):
+            sections = build_sections(args)
+        combine_section_pages(sections, str(md_path))
+        tree_copy = copy.deepcopy(sections)
+        extract_exercises(sections)
+        public = flatten_public_sections(sections)
+        check(
+            "隐式节尾拆出总练习题独立小节",
+            [s["title"] for s in public] == ["4 具有某些特性的函数", "第一章总练习题"],
+            str([s["title"] for s in public]),
+        )
+        check(
+            "拆分后各自独立编号且非复习标题不误拆",
+            [len(s["exercises"]) for s in public] == [2, 3]
+            and [e["number"] for e in public[0]["exercises"]] == ["1", "2"]
+            and [e["number"] for e in public[1]["exercises"]] == ["1", "2", "3"]
+            and public[1]["exercises"][0]["pages"] == [2, 2],
+            str(public),
+        )
+        analyze_tree(tree_copy, "textbook")
+        public_tree = flatten_public_sections(tree_copy)
+        check(
+            "analyze_tree 同样保留拆分后的总练习题小节",
+            [s["title"] for s in public_tree] == ["4 具有某些特性的函数", "第一章总练习题"]
+            and [len(s["exercises"]) for s in public_tree] == [2, 3],
+            str(public_tree),
+        )
+
+    # 场景 B：OCR 漏掉正文中的“第四章总练习题”标题，仅在 page.json 页眉保留
+    with tempfile.TemporaryDirectory() as tmp2:
+        source2 = Path(tmp2) / "book2.pdf"
+        md_path2 = Path(tmp2) / "markdown"
+        pages2 = [
+            "## §3 初等函数的连续性\n### 习题4.3\n1. 第一题。\n",
+            "2. 第二题。\n\n1. 总练习题第一题。\n2. 总练习题第二题。\n3. 总练习题第三题。\n",
+            "## 第五章 导数与微分\n1. 下一章内容。\n",
+        ]
+        toc2 = [
+            {
+                "title": "第四章 函数的连续性",
+                "page_num": 1,
+                "children": [{"title": "§3 初等函数的连续性", "page_num": 1}],
+            },
+            {"title": "第五章 导数与微分", "page_num": 3, "children": []},
+        ]
+        with pymupdf.open() as doc:
+            for page_number, content in enumerate(pages2, 1):
+                doc.new_page()
+                page_dir = md_path2 / f"page_{page_number}"
+                page_dir.mkdir(parents=True)
+                (page_dir / "page.md").write_text(content, encoding="utf-8")
+                blocks = (
+                    [{"block_label": "header", "block_content": "第四章总练习题"}]
+                    if page_number == 2
+                    else []
+                )
+                import json as _json
+                (page_dir / "page.json").write_text(
+                    _json.dumps({"parsing_res_list": blocks}, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+                (page_dir / "READY").write_text("ready\n", encoding="utf-8")
+            doc.save(source2)
+        args2 = SimpleNamespace(input=str(source2), doc_type="textbook", model_dir=tmp2, ocr_cache=tmp2)
+        with patch("exercise_extractor.ocr.toc_forge.bookmark_pdf", return_value=SimpleNamespace(toc_tree=toc2)):
+            sections2 = build_sections(args2)
+        combine_section_pages(sections2, str(md_path2))
+        extract_exercises(sections2)
+        public2 = flatten_public_sections(sections2)
+        check(
+            "正文漏标题时从页眉恢复并拆出第四章总练习题",
+            [s["title"] for s in public2] == ["3 初等函数的连续性", "第四章总练习题"]
+            and [len(s["exercises"]) for s in public2] == [2, 3]
+            and [e["number"] for e in public2[1]["exercises"]] == ["1", "2", "3"],
+            str(public2),
+        )
+
+
+def test_textbook_implicit_same_page_subsections() -> None:
+    """隐式节尾搜索中相邻子节跨页同页时，各子节不应错位吞并上一节习题。"""
+    import re
+    from pathlib import Path
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    import pymupdf
+    from exercise_extractor.extraction import combine_section_pages, extract_exercises
+    from exercise_extractor.ocr import build_sections
+    from exercise_extractor.parse_md_exercises import normalize_section
+    from exercise_extractor.public_schema import flatten_public_sections
+
+    fixture = load_scenario("textbook_implicit_same_page_subsections.txt")
+    pages = re.split(r"<!-- page: \d+ -->\s*", fixture)[1:]
+    toc = [
+        {
+            "title": "第1章 复数",
+            "page_num": 1,
+            "children": [
+                {
+                    "title": "1.1 复数代数",
+                    "page_num": 1,
+                    "children": [
+                        {"title": "1.1.1 算术运算", "page_num": 1},
+                        {"title": "1.1.2 平方根", "page_num": 2},
+                        {"title": "1.1.3 合理性", "page_num": 3},
+                        {"title": "1.1.4 共轭，绝对值", "page_num": 4},
+                    ],
+                }
+            ],
+        }
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / "book.pdf"
+        md_path = Path(tmp) / "markdown"
+        with pymupdf.open() as doc:
+            for page_number, content in enumerate(pages, 1):
+                doc.new_page()
+                page_dir = md_path / f"page_{page_number}"
+                page_dir.mkdir(parents=True)
+                (page_dir / "page.md").write_text(content, encoding="utf-8")
+                (page_dir / "page.json").write_text('{"parsing_res_list": []}', encoding="utf-8")
+                (page_dir / "READY").write_text("ready\n", encoding="utf-8")
+            doc.save(source)
+        args = SimpleNamespace(input=str(source), doc_type="textbook", model_dir=tmp, ocr_cache=tmp)
+        with patch("exercise_extractor.ocr.toc_forge.bookmark_pdf", return_value=SimpleNamespace(toc_tree=toc)):
+            sections = build_sections(args)
+        combine_section_pages(sections, str(md_path))
+
+        # 模拟 iter_sections 单节流式调用（仅传叶子节点、parent_title=None）
+        known = set()
+        def collect_titles(nodes):
+            for n in nodes:
+                if n.get("title"):
+                    known.add(normalize_section(n["title"]))
+                collect_titles(n.get("children", []))
+        collect_titles(sections)
+
+        streamed = []
+        def walk_leaves(nodes):
+            for n in nodes:
+                if n.get("has_exercise"):
+                    one = [dict(n)]
+                    extract_exercises(one, known_sections=known)
+                    if one:
+                        streamed.extend(flatten_public_sections(one))
+                walk_leaves(n.get("children", []))
+        walk_leaves(sections)
+
+        actual = {
+            s["title"]: s["exercises"][0]["content"][:6]
+            for s in streamed
+        }
+        check(
+            "同页子节各自匹配自身习题不错位",
+            actual == {
+                "1.1.1 算术运算": "计算 $(1",
+                "1.1.2 平方根": "计算 $\\s",
+                "1.1.3 合理性": "证明矩阵体系",
+            },
+            str(actual),
+        )
+
+
 def test_figure_group() -> None:
     """配图按图注归组（含 (a)(b) 子标签）。"""
     from exercise_extractor.extraction import extract_figures
@@ -778,6 +978,8 @@ SCENARIO_TESTS = {
     "textbook_fake_cache_page1.txt": test_textbook_fake_cache,
     "textbook_decimal_display_formula.txt": test_textbook_decimal_display_formula,
     "textbook_chapter_prefixed_numbers.txt": test_textbook_chapter_prefixed_numbers,
+    "textbook_implicit_review_split.txt": test_textbook_implicit_review_split,
+    "textbook_implicit_same_page_subsections.txt": test_textbook_implicit_same_page_subsections,
     "exercise_book_prefix.txt": test_exercise_book_prefix,
     "exercise_book_no_toc.txt": test_exercise_book_no_toc,
     "answers_split_sections.txt": test_answers_split,

@@ -409,7 +409,7 @@ def build_section_tree(
             for child in tail_children:
                 child_page = child.get("page_num")
                 if (isinstance(child_page, int)
-                    and child_page > node["page_num"]
+                    and child_page >= node["page_num"]
                     and (not tail_boundary
                          or not isinstance(tail_boundary.get("page_num"), int)
                          or child_page < tail_boundary["page_num"])):
@@ -524,6 +524,49 @@ def rewrite_img_path(content: str, page_num: int, markdown_path: str) -> str:
     return re.sub(r'<img\s+src="(.*?)".*?>', replacer, content)
 
 
+def _recover_missing_review_heading(
+    content: str, markdown_path: str, page_num: int
+) -> str:
+    """若页眉含章末总练习题标题但正文 OCR 漏掉该标题，则在题号 1. 前补回。"""
+    import json
+
+    page_json_path = os.path.join(markdown_path, f"page_{page_num}", "page.json")
+    if not os.path.exists(page_json_path):
+        return content
+    try:
+        with open(page_json_path, "r", encoding="utf-8", errors="ignore") as f:
+            page_data = json.load(f)
+    except Exception:
+        return content
+
+    review_header: str | None = None
+    for block in page_data.get("parsing_res_list", []):
+        if block.get("block_label") != "header":
+            continue
+        text = re.sub(r"\s+", " ", str(block.get("block_content") or "")).strip()
+        if text and _is_review_exercise_heading(text):
+            review_header = text
+            break
+    if not review_header:
+        return content
+    if normalize_section(review_header) in normalize_section(content):
+        return content
+
+    lines = content.splitlines(keepends=True)
+    in_math = False
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("$$") and (len(stripped) == 2 or not stripped.endswith("$$")):
+            in_math = not in_math
+            continue
+        if in_math:
+            continue
+        if re.match(r"^\s*1[.．、]\s+\S", line):
+            lines.insert(idx, f"## {review_header}\n\n")
+            return "".join(lines)
+    return content
+
+
 def combine_section_pages(
     sections: list[SectionNode], markdown_path: str
 ) -> None:
@@ -550,6 +593,10 @@ def combine_section_pages(
                         content = ordered_exercise_page(
                             markdown_path, page_num, node, content
                         )
+                    if node.get("implicit"):
+                        content = _recover_missing_review_heading(
+                            content, markdown_path, page_num
+                        )
                     content = rewrite_img_path(content, page_num, markdown_path)
                     page_parts.append(f"\n{page_marker(page_num)}\n{content}\n")
             node["exercise_content"] = "".join(page_parts)
@@ -568,6 +615,72 @@ def _truncate_to_heading_with_page(content: str, title: str) -> str:
     removed = content[:len(content) - len(trimmed)]
     pages = re.findall(r"<!--\s*page:\s*(\d+)\s*-->", removed)
     return page_marker(int(pages[-1])) + "\n" + trimmed if pages else trimmed
+
+
+_REVIEW_SECTION_HEADING_RE = re.compile(
+    r"(总练习题|总习题|总复习题|复习题|综合练习|综合习题|综合自测题|自测题|章末习题|补充习题|"
+    r"reviewexercises?|reviewproblems?|chapterreview|chapterexercises?|"
+    r"miscellaneousexercises?|supplementaryexercises?|chaptertest)",
+    re.IGNORECASE,
+)
+
+
+def _is_review_exercise_heading(section: str | None) -> bool:
+    """判断页内小节标题是否为章末总练习题/复习题等独立习题小节。"""
+    if not section or is_answers_title(section):
+        return False
+    return bool(_REVIEW_SECTION_HEADING_RE.search(normalize_section(section)))
+
+
+def _split_implicit_review_groups(
+    exercises: list[Exercise], base_title: str
+) -> list[tuple[str, list[Exercise]]]:
+    """将隐式节尾节点中混入的章末总练习题/复习题按小节标题拆成独立组。"""
+    groups: list[tuple[str, list[Exercise]]] = []
+    current_title = base_title
+    current_items: list[Exercise] = []
+
+    for item in exercises:
+        sec = item.get("section")
+        if (
+            sec
+            and _is_review_exercise_heading(sec)
+            and normalize_section(sec) != normalize_section(current_title)
+        ):
+            if current_items:
+                groups.append((current_title, current_items))
+                current_items = []
+            current_title = sec
+        current_items.append(item)
+
+    if current_items:
+        groups.append((current_title, current_items))
+    return groups
+
+
+def _finalize_section_exercises(
+    exercises: list[Exercise],
+    fallback_section: str,
+) -> None:
+    """归一化泛化 section 与题型，并按组内顺序重排题号。"""
+    for item in exercises:
+        if is_generic_section(item.get("section")):
+            item["section"] = fallback_section
+        # 课本没有像试卷那样的题型小节，统一按简答题处理，
+        # 使三类输入的习题 JSON 至少共享 question_type 字段。
+        if item.get("question_type") != "proof":
+            item["question_type"] = "short_answer"
+    # 题号统一为按顺序排列的单个数字（1,2,3...），
+    # 原题号（可能是多级如 1.1.7）保留在 original_number 供对照
+    seq = 0
+    for item in exercises:
+        if item["number"] == "__preamble__":
+            continue
+        seq += 1
+        if item["number"] != str(seq):
+            item["original_number"] = item["number"]
+            item["number"] = str(seq)
+            item["separator"] = "."
 
 
 def extract_exercises(
@@ -605,14 +718,16 @@ def extract_exercises(
 
     def walk(
         node: SectionNode, parent_title: str | None = None
-    ) -> SectionNode | None:
+    ) -> list[SectionNode]:
+        extra_nodes: list[SectionNode] = []
         if node.get("has_exercise"):
             content = node.get("exercise_content", "")
             if node.get("implicit"):
                 # 节尾防御：小节较短时，节尾区间会前伸到上一节末尾（如把上一节
                 # 习题的最后一题包进来）。找到本小节标题所在行，只取其后的内容。
-                if parent_title:
-                    content = _truncate_to_heading_with_page(content, parent_title)
+                start_title = parent_title or node.get("title")
+                if start_title:
+                    content = _truncate_to_heading_with_page(content, start_title)
                 if node.get("_generic_exercise_heading"):
                     from .textbook_regions import truncate_to_generic_exercise_heading
                     content = truncate_to_generic_exercise_heading(content)
@@ -686,65 +801,102 @@ def extract_exercises(
                 node["exercises"] = filter_exercises_by_section(
                     node["exercises"], node["title"]
                 )
-            # 节尾搜索：剔除 __preamble__（区间内没有编号题），以及 section 归属
-            # 是树中其他已知小节的内容（如边界页里下一节的编号定义），
-            # 剔除后若没有任何习题则移除该节点
-            if node.get("implicit"):
+                groups: list[tuple[str, list[Exercise]]] = [
+                    (node["title"], node["exercises"])
+                ]
+            else:
+                # 节尾搜索：剔除 __preamble__（区间内没有编号题），以及 section 归属
+                # 是树中其他已知小节的内容（如边界页里下一节的编号定义），
+                # 剔除后若没有任何习题则移除该节点
+                own_sections = {
+                    normalize_section(t)
+                    for t in (node.get("title"), parent_title)
+                    if t
+                }
                 node["exercises"] = [
                     e
                     for e in node["exercises"]
                     if e["number"] != "__preamble__"
-                    and normalize_section(e.get("section")) not in known_sections
+                    and (
+                        normalize_section(e.get("section")) in own_sections
+                        or normalize_section(e.get("section")) not in known_sections
+                    )
                 ]
                 if node.get("_generic_exercise_heading"):
                     prefix = node["_exercise_heading_number"] + "."
                     node["exercises"] = [e for e in node["exercises"]
                                          if str(e["number"]).startswith(prefix)]
                 if not node["exercises"]:
-                    return None
-                # 区域限制性判断：题号要基本连续才算题目区域
-                # （比如某个尾区间里只有零散的编号行，不算习题）
-                if not (matched_exercise_heading and len(node["exercises"]) == 1) and not numbers_are_consecutive(
-                    [e["number"] for e in node["exercises"]]
-                ):
-                    return None
-            split_solutions_for_section(
-                node["exercises"],
-                node.get("title") or parent_title,
-                doc_type="textbook",
-            )
+                    return []
+                raw_groups = _split_implicit_review_groups(
+                    node["exercises"], node["title"]
+                )
+                groups = []
+                for grp_title, grp_exs in raw_groups:
+                    # 区域限制性判断：题号要基本连续才算题目区域
+                    # （比如某个尾区间里只有零散的编号行，不算习题）
+                    if (
+                        matched_exercise_heading and len(grp_exs) == 1
+                    ) or numbers_are_consecutive([e["number"] for e in grp_exs]):
+                        groups.append((grp_title, grp_exs))
+                if not groups:
+                    return []
+
+            all_kept: list[Exercise] = []
+            for grp_title, grp_exs in groups:
+                split_solutions_for_section(
+                    grp_exs,
+                    grp_title or parent_title,
+                    doc_type="textbook",
+                )
+                all_kept.extend(grp_exs)
+
             # 分离完成后，把配图按题干提到的“图N-M”插回对应习题
-            attach_figures(node["exercises"], figures)
+            attach_figures(all_kept, figures)
             # HTML 表格转 markdown 表格（单元格内 LaTeX 渲染问题）
-            convert_exercise_tables(node["exercises"])
-            # section 只是泛化的“习题/练习题”字样（无编号无知识点）时，
-            # 用父级小节名补全，让 section 尽量体现知识点
-            fallback = parent_title or node["title"]
-            for item in node["exercises"]:
-                if is_generic_section(item.get("section")):
-                    item["section"] = fallback
-                # 课本没有像试卷那样的题型小节，统一按简答题处理，
-                # 使三类输入的习题 JSON 至少共享 question_type 字段。
-                if item.get("question_type") != "proof":
-                    item["question_type"] = "short_answer"
-            # 题号统一为按顺序排列的单个数字（1,2,3...），
-            # 原题号（可能是多级如 1.1.7）保留在 original_number 供对照
-            seq = 0
-            for item in node["exercises"]:
-                if item["number"] == "__preamble__":
-                    continue
-                seq += 1
-                if item["number"] != str(seq):
-                    item["original_number"] = item["number"]
-                    item["number"] = str(seq)
-                    item["separator"] = "."
+            convert_exercise_tables(all_kept)
+
+            first_title, first_exs = groups[0]
+            if first_title != node["title"]:
+                node["title"] = first_title
+            node["exercises"] = first_exs
+            _finalize_section_exercises(
+                node["exercises"],
+                parent_title or node["title"],
+            )
             logger.debug(f"[{node['title']}] 提取到 {len(node['exercises'])} 道习题")
+
+            for grp_title, grp_exs in groups[1:]:
+                _finalize_section_exercises(
+                    grp_exs,
+                    grp_title,
+                )
+                pages = [
+                    p
+                    for item in grp_exs
+                    for p in (item.get("pages") or [])
+                    if isinstance(p, int)
+                ]
+                page_range = (
+                    [min(pages), max(pages) + 1]
+                    if pages
+                    else list(node.get("exercise_page_range") or [])
+                )
+                extra_node: SectionNode = {
+                    "title": grp_title,
+                    "has_exercise": True,
+                    "implicit": True,
+                    "tail_search_used": bool(node.get("tail_search_used", False)),
+                    "children": [],
+                    "exercise_page_range": page_range,
+                    "exercises": grp_exs,
+                }
+                extra_nodes.append(extra_node)
+                logger.debug(f"[{grp_title}] 拆出独立习题节，提取到 {len(grp_exs)} 道习题")
         kept_children: list[SectionNode] = []
         for child_node in node.get("children", []):
-            child_result = walk(child_node, node["title"])
-            if child_result is not None:
-                kept_children.append(child_result)
+            kept_children.extend(walk(child_node, node["title"]))
         node["children"] = kept_children
-        return node
+        return [node, *extra_nodes]
 
-    sections[:] = [r for s in sections if (r := walk(s, None)) is not None]
+    sections[:] = [out for s in sections for out in walk(s, None)]

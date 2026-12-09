@@ -10,6 +10,7 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
+from .latex_text import normalize_display_math
 from .parse_md_exercises import is_generic_section
 
 
@@ -52,9 +53,9 @@ def _public_exercise(item: dict[str, Any]) -> dict[str, Any]:
         "number": str(item.get("number") or ""),
         "original_number": item.get("original_number"),
         "separator": item.get("separator") or ".",
-        "content": item.get("content") or "",
-        "solution_steps": item.get("solution_steps") or "",
-        "answer": item.get("answer") or "",
+        "content": normalize_display_math(item.get("content") or ""),
+        "solution_steps": normalize_display_math(item.get("solution_steps") or ""),
+        "answer": normalize_display_math(item.get("answer") or ""),
         "question_type": item.get("question_type") or "short_answer",
         "section": item.get("section"),
         "section_key": item.get("section_key"),

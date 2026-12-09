@@ -13,6 +13,7 @@ import re
 from typing import NotRequired, TypedDict
 
 from .extraction import SectionNode
+from .latex_text import normalize_display_math
 from .ocr_cache import page_cache_is_ready
 from .public_schema import _public_section_title, public_section_from_node
 
@@ -134,16 +135,17 @@ def render_exercise_markdown(
             chunks.append(f"## {section}\n\n")
             last_section = section_norm
         sep = item.get("separator", ".")
-        chunks.append(f"*{item['number']}{sep}* {item['content']}\n\n")
+        content = normalize_display_math(str(item["content"]))
+        chunks.append(f"*{item['number']}{sep}* {content}\n\n")
         if item.get("solution_steps"):
-            solution = str(item["solution_steps"]).strip()
+            solution = normalize_display_math(str(item["solution_steps"]).strip())
             solution_label = "证" if item.get("question_type") == "proof" else "解"
             if solution.startswith("$$"):
                 chunks.append(f"**{solution_label}**:\n\n{solution}\n\n")
             else:
                 chunks.append(f"**{solution_label}**: {solution}\n\n")
         if item.get("answer"):
-            answer = str(item["answer"]).strip()
+            answer = normalize_display_math(str(item["answer"]).strip())
             if answer.startswith("$$"):
                 chunks.append(f"**答**:\n\n{answer}\n\n")
             else:

@@ -764,6 +764,38 @@ def _heading_is_ocr_number(
     return False
 
 
+def _looks_like_restarted_sequence(
+    lines: list[str], start_idx: int, prev_key: tuple[int, ...], sep: str | None
+) -> bool:
+    """判断 1. 是否开启了一组新的连续题号序列（例如 OCR 漏掉小节标题）。"""
+    if len(prev_key) != 1 or prev_key[0] < 2 or sep in (")", "）"):
+        return False
+    expected_next = 2
+    max_seen = 1
+    in_math = False
+    for line in lines[start_idx + 1:]:
+        stripped = line.strip()
+        if stripped.startswith("$$") and (len(stripped) == 2 or not stripped.endswith("$$")):
+            in_math = not in_math
+            continue
+        if in_math:
+            continue
+        if HEADING_RE.match(line):
+            break
+        match = EXERCISE_NUM_RE.match(line) or _ESCAPED_EXERCISE_NUMBER_RE.match(line)
+        if not match:
+            continue
+        if match.lastindex and match.lastindex >= 2 and match.group(2) in (")", "）"):
+            continue
+        key = parse_number_key(match.group(1))
+        if key and len(key) == 1 and key[0] == expected_next:
+            max_seen = key[0]
+            expected_next += 1
+            if max_seen >= max(3, prev_key[0] + 1):
+                return True
+    return False
+
+
 def split_exercises(
     content: str,
     keep_leading: bool = True,
@@ -1074,6 +1106,15 @@ def split_exercises(
         )
         if in_solution and num_key is not None and not is_new_exercise:
             solution_numbered_steps_seen = True
+        restarted_sequence = (
+            not is_new_exercise
+            and not in_solution
+            and not named_exercise
+            and num_key == (1,)
+            and _looks_like_restarted_sequence(lines, idx, prev_key, sep)
+        )
+        if restarted_sequence:
+            is_new_exercise = True
         if is_new_exercise and in_solution and not (
             named_exercise
             or
@@ -1107,6 +1148,8 @@ def split_exercises(
                 section_name = re.sub(r"^[*^{}\s$]+", "", section_line).strip()
                 current_section = section_name or None
                 pending = []
+            elif restarted_sequence:
+                current_section = None
             current = []
             if keep_leading and not exercises and leading and num_key[0] > 1:
                 # 内容从上一题中间开始（如先是一堆 (1)(2)... 子项、再出现 2.）时，
