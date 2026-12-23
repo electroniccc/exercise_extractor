@@ -8,20 +8,29 @@ version = "0.1.0"
 description = "从数学教材/习题集/试卷 PDF 中自动提取习题（OCR + 规则切分）"
 requires-python = ">=3.10"
 dependencies = [
+    "filelock>=3.12",
+    "pylatexenc>=2.10,<3",
+]
+
+[project.optional-dependencies]
+extraction = [
     "pymupdf",
     "numpy",
     "opencv-python",
     "Pillow",
     "paddleocr",
-    "filelock>=3.12",
-    "pylatexenc>=2.10,<3",
     "minio",
     "openai",
     "sympy",
 ]
+web = ["fastapi>=0.110", "python-multipart>=0.0.9", "uvicorn>=0.29"]
 
 [project.scripts]
 exercise-extractor = "exercise_extractor.main:main"
 
 [tool.setuptools]
 packages = ["exercise_extractor", "exercise_extractor.review"]
+include-package-data = true
+
+[tool.setuptools.package-data]
+exercise_extractor = ["web/*.html"]

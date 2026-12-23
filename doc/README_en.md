@@ -15,10 +15,16 @@ Extract structured exercises from mathematics textbooks, exercise books, and exa
 
 ## Installation
 
-Python 3.10 or newer is required. Install the project and dependencies declared in `pyproject.toml`:
+Python 3.10 or newer is required. Install the lightweight Markdown parser and matcher with the base package:
 
 ```bash
 python -m pip install -e .
+```
+
+PDF/image recognition, OCR, and image storage dependencies are optional. Install them only for document extraction:
+
+```bash
+python -m pip install -e ".[extraction]"
 ```
 
 Table-of-contents recognition also depends on `toc_forge`. Clone it next to the `exercise_extractor` directory and install it from the local checkout:
@@ -156,3 +162,17 @@ Set `SMOKE_TEST_FULL_PIPELINE_PDF` and `SMOKE_TEST_FULL_PIPELINE_DOC_TYPE` to en
 ## License
 
 This project is licensed under the [Apache License 2.0](../LICENSE).
+
+
+## Local web workspace
+
+Install the optional web dependencies and run the local extractor workspace:
+
+```bash
+python -m pip install -e ".[web,extraction]"
+python -m exercise_extractor.web_app
+```
+
+The app binds to `127.0.0.1:8765`. Upload one PDF or a group of page images, choose the document type, and download one complete Markdown collection. Open the resulting `.md` file in Praxfect's collection writer. OCR uses the model, PaddleOCR-VL, and table-of-contents settings documented above.
+
+When OCR output contains images, configure permanent image storage with `EXERCISE_EXTRACTOR_OSS_ENDPOINT`, `EXERCISE_EXTRACTOR_OSS_ACCESS_KEY`, `EXERCISE_EXTRACTOR_OSS_SECRET_KEY`, and `EXERCISE_EXTRACTOR_OSS_BUCKET`. Optional settings are `EXERCISE_EXTRACTOR_OSS_REGION`, `EXERCISE_EXTRACTOR_OSS_PREFIX`, `EXERCISE_EXTRACTOR_OSS_USE_SSL`, and `EXERCISE_EXTRACTOR_OSS_PUBLIC_BASE_URL`. Markdown export rejects local cache paths and expiring image URLs so they are not saved into Praxfect collections.

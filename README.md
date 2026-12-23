@@ -15,10 +15,16 @@
 
 ## 安装
 
-需要 Python 3.10 或更高版本。安装项目及 `pyproject.toml` 声明的依赖：
+需要 Python 3.10 或更高版本。基础安装只包含 Markdown 解析与答案匹配依赖：
 
 ```bash
 python -m pip install -e .
+```
+
+只有运行 PDF/图片识别与 OCR 时才需要安装额外依赖：
+
+```bash
+python -m pip install -e ".[extraction]"
 ```
 
 目录识别还依赖 `toc_forge`。请在 `exercise_extractor` 的同级目录克隆并本地安装：
