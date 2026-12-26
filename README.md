@@ -1,6 +1,6 @@
 # Exercise Extractor
 
-[English documentation](doc/README_en.md)
+[English documentation](docs/README_en.md) · [开发文档](docs/README.md)
 
 从数学教材、习题集和试卷中提取结构化习题。PDF 和图片通过 OCR 转成 Markdown，再按题号切分；已有 Markdown 可直接处理，无需启动 OCR 服务。
 
@@ -188,3 +188,21 @@ exercise sets beginning before the searched tail window.
 Public section titles omit the section symbol (`§`) and trim surrounding
 whitespace. Internal TOC titles and source paths retain their original text for
 heading and answer matching. This also applies to answer-section titles.
+
+### 独立 Web UI
+
+使用安装了 `.[web,extraction]` 的 Python 环境运行；页面默认位于
+<http://127.0.0.1:8765>。上传 PDF 或图片后下载整份 Markdown。
+本地 PaddleOCR-VL 1.8 服务可这样配置（版面分析使用 CPU ONNX）：
+
+```bash
+EXERCISE_EXTRACTOR_MODEL_DIR=/path/to/models \
+EXERCISE_EXTRACTOR_VL_REC_SERVER_URL=http://127.0.0.1:8081/v1 \
+EXERCISE_EXTRACTOR_VL_REC_API_MODEL_NAME=PaddleOCR-VL-1.8-0.9B \
+EXERCISE_EXTRACTOR_OCR_ENGINE=onnxruntime \
+EXERCISE_EXTRACTOR_OCR_DEVICE=cpu \
+python -m exercise_extractor.web_app
+```
+
+不设置 OCR 地址和模型名时沿用公共 API 默认值。教材 PDF 的目录识别仍需
+配置目录模型服务；含图片的 Markdown 导出需配置公开可访问的 OSS 图片地址。

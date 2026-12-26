@@ -50,11 +50,22 @@ def _safe_name(value: str) -> str:
 
 
 def _run_extraction(paths: list[str], name: str, doc_type: str) -> list[dict]:
+    ocr_options = {
+        key: os.environ[env]
+        for key, env in {
+            "vl_rec_server_url": "EXERCISE_EXTRACTOR_VL_REC_SERVER_URL",
+            "vl_rec_api_model_name": "EXERCISE_EXTRACTOR_VL_REC_API_MODEL_NAME",
+            "ocr_engine": "EXERCISE_EXTRACTOR_OCR_ENGINE",
+            "ocr_device": "EXERCISE_EXTRACTOR_OCR_DEVICE",
+        }.items()
+        if os.environ.get(env)
+    }
     return list(extract_exercise(
         paths,
         doc_type=doc_type,
         document_name=name,
         ocr_cache=os.environ.get("EXERCISE_EXTRACTOR_OCR_CACHE", ".ocr_cache"),
+        **ocr_options,
         **_oss_options(),
     ))
 
@@ -95,6 +106,11 @@ async def export_markdown(
                 paths.append(str(path))
                 await upload.close()
             sections = await run_in_threadpool(_run_extraction, paths, document_name, doc_type)
+        if not any(section.get("exercises") for section in sections):
+            raise HTTPException(
+                status_code=422,
+                detail="No exercises found. Check the document type and uploaded content.",
+            )
         markdown = await run_in_threadpool(build_collection_markdown, sections, document_name)
     except HTTPException:
         raise
