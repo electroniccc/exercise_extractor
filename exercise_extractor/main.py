@@ -13,6 +13,7 @@ from typing import Callable
 from .parse_md_exercises import split_exercises
 from .api import _prepare_source, extract_exercise_from_markdown
 from .answers import match_answers
+from .latex_text import normalize_ocr_math
 from .ocr_defaults import (
     DEFAULT_VL_REC_API_MODEL_NAME,
     DEFAULT_VL_REC_BACKEND,
@@ -23,6 +24,7 @@ from .ocr_defaults import (
 from .pipeline import ensure_output_dir_empty, run_pipeline
 from .public_schema import public_section_from_node
 from .postprocess import (
+    normalize_ocr_exercise_math,
     print_summary,
     write_section_markdown,
     write_section_json,
@@ -88,8 +90,7 @@ def parse_args() -> argparse.Namespace:
         "--vl_model",
         type=str,
         default=DEFAULT_VL_REC_API_MODEL_NAME,
-        help="输出后处理用模型名（含 PaddleOCR 时启用块公式修复；"
-        "引擎模型名用 --vl_rec_api_model_name 指定）",
+        help="保留的兼容参数；引擎模型名用 --vl_rec_api_model_name 指定",
     )
     parser.add_argument(
         "--vl_rec_backend",
@@ -344,6 +345,14 @@ def _review_sections(
         # review_basic 已完成固定字段归一化、答案掩码清理和质量告警；即使
         # 题数变化也直接采用模型结果，不再把内部 exercises 回退为原文。
         node["exercises"] = reviewed_section["exercises"]
+        normalize_ocr_exercise_math(node)
+        for field in ("basic_review", "tool_review"):
+            markdown = node["content"].get(field)
+            if markdown:
+                normalized = normalize_ocr_math(markdown)
+                if markdown.endswith("\n") and not normalized.endswith("\n"):
+                    normalized += "\n"
+                node["content"][field] = normalized
 
     for section in sections:
         collect_review_jobs(section, "")

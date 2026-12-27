@@ -1762,7 +1762,7 @@ def test_exercise_bbox() -> None:
 
         raw_result.save_to_markdown.side_effect = save_markdown
         raw_result.save_to_json.side_effect = save_json
-        _save_ocr_result(raw_result, 2, cache_dir, "PaddleOCR-VL")
+        _save_ocr_result(raw_result, 2, cache_dir)
         check(
             "单页 OCR 同时缓存 Markdown 和原始 JSON",
             os.path.isfile(os.path.join(cache_dir, "page_2", "page.md"))
@@ -1908,7 +1908,7 @@ def test_ocr_cache_concurrency() -> None:
         bad_result.save_to_markdown.side_effect = write_markdown
         bad_result.save_to_json.side_effect = ValueError("invalid json")
         try:
-            _save_ocr_result(bad_result, 2, markdown_path, "PaddleOCR-VL")
+            _save_ocr_result(bad_result, 2, markdown_path)
             failed_atomically = False
         except ValueError:
             failed_atomically = not os.path.exists(

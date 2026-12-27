@@ -117,7 +117,7 @@ Run `python -m exercise_extractor --help` to see the options. The main options a
 | `--vl_rec_max_concurrency` | Maximum concurrent OCR requests; defaults to `4`. |
 | `--vl_rec_api_model_name` | Model name on the OCR service; defaults to `PaddleOCR-VL-1.8-0.9B`. |
 | `--vl_rec_api_key` (alias: `--vl-rec-api-key`) | API key for the PaddleOCR-VL inference service; usually unnecessary for a local server. |
-| `--vl_model` | Model name for output post-processing; this is not the OCR inference service model. |
+| `--vl_model` | Compatibility option. Use `--vl_rec_api_model_name` for the inference service model. |
 | `--ocr-device`, `--ocr-engine` | Device and inference engine for PaddleOCR-VL and table-of-contents OCR, such as `gpu`, `cpu`, `paddle`, or `onnxruntime`. |
 | `--toc-vllm-name` | Table-of-contents recognition model; defaults to `qwen3.7-flash`. |
 | `--toc-api-base-url`, `--toc-api-key` | OpenAI-compatible table-of-contents service URL and key. They can also be set with `TOC_FORGE_API_BASE_URL` / `ALIYUN_BASE_URL` / `OPENAI_BASE_URL` and `TOC_FORGE_API_KEY` / `ALIYUN_API_KEY` / `OPENAI_API_KEY`, respectively. |

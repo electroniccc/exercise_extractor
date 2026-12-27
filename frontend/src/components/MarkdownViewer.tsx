@@ -70,6 +70,11 @@ function exercisePages(exercise: MarkdownExercise): number[] {
   return [...new Set(pages.filter((page): page is number => Number.isInteger(page) && Number(page) > 0))];
 }
 
+function withLabel(label: string, content: string): string {
+  const gap = content.startsWith("$$\n") ? "\n\n" : " ";
+  return `${label}${gap}${content}`;
+}
+
 export default function MarkdownViewer({ markdown, exercises, imageBaseUrl = "", onPageSelect }: Props) {
   const renderedMarkdown = useMemo(
     () => imageBaseUrl ? withImageBase(markdown, imageBaseUrl) : withImageBase(markdown, "/"),
@@ -84,9 +89,9 @@ export default function MarkdownViewer({ markdown, exercises, imageBaseUrl = "",
           const pages = exercisePages(exercise);
           const number = exercise.original_number || exercise.number || index + 1;
           const body = [
-            `*${number}${exercise.separator || "."}* ${exercise.content || ""}`,
-            exercise.solution_steps ? `**${exercise.question_type === "proof" ? "证" : "解"}**: ${exercise.solution_steps}` : "",
-            exercise.answer ? `**答**: ${exercise.answer}` : "",
+            withLabel(`*${number}${exercise.separator || "."}*`, exercise.content || ""),
+            exercise.solution_steps ? withLabel(`**${exercise.question_type === "proof" ? "证" : "解"}**:`, exercise.solution_steps) : "",
+            exercise.answer ? withLabel("**答**:", exercise.answer) : "",
           ].filter(Boolean).join("\n\n");
           return (
             <section

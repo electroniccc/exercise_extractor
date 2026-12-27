@@ -20,6 +20,7 @@ from .ocr import build_sections, create_ocr_pipeline, ocr_pages
 from .oss import apply_oss_images, oss_config_from_args
 from .parse_md_exercises import normalize_section
 from .postprocess import (
+    normalize_ocr_exercise_math,
     print_summary,
     write_outputs,
     write_section_json,
@@ -57,7 +58,7 @@ def run_pipeline(
     """执行完整提取链，返回内部习题节点树（仅供 CLI/适配层使用）。
 
     args 需要字段：input / source_type / output / ocr_cache / model_dir /
-    vl_server_url / vl_model / doc_type。output 为 None 时只做提取、不落盘输出文件。
+    vl_rec_server_url / doc_type。output 为 None 时只做提取、不落盘输出文件。
     """
     if args.output:
         ensure_output_dir_empty(args.output)
@@ -117,6 +118,13 @@ def run_pipeline(
     stage_started = time.perf_counter()
     attach_exercise_bboxes(exercise_sections, markdown_path)
     logger.info("习题 bbox 映射完成: elapsed=%.3fs", time.perf_counter() - stage_started)
+
+    def normalize_tree(nodes: list) -> None:
+        for node in nodes:
+            normalize_ocr_exercise_math(node)
+            normalize_tree(node.get("children", []))
+
+    normalize_tree(exercise_sections)
 
     # OSS/MinIO：把结果里的本地图片上传，引用替换为 OSS URL
     oss_cfg = oss_config_from_args(args)
@@ -199,6 +207,7 @@ def iter_sections(
                         if new_text != text:
                             item[field] = new_text
         node["answer_sections"] = secs
+        normalize_ocr_exercise_math(node)
         answer_sections_all.extend(secs)
 
     # 2) 预计算已知小节名。公共 JSON API 在答案节点到达后由调用方统一
@@ -266,6 +275,7 @@ def iter_sections(
             ):
                 return
             attach_exercise_bboxes([node], markdown_path)
+            normalize_ocr_exercise_math(node)
             if oss_cfg:
                 apply_oss_images([node], markdown_path, oss_cfg, oss_cache)
             if write_outputs_enabled:
@@ -429,6 +439,7 @@ def iter_sections(
                         )
                         continue
                     attach_exercise_bboxes([candidate], markdown_path)
+                    normalize_ocr_exercise_math(candidate)
                     if oss_cfg:
                         apply_oss_images([candidate], markdown_path, oss_cfg, oss_cache)
                     if write_outputs_enabled:

@@ -129,7 +129,7 @@ sections = list(extract_exercise_from_markdown(
 | `--analysis-threshold-mb` | 启用多进程的最小估算文档大小，默认 `8 MiB`。 |
 | `--vl_rec_api_model_name` | OCR 服务上的模型名，默认 `PaddleOCR-VL-1.8-0.9B`。 |
 | `--vl_rec_api_key`（别名 `--vl-rec-api-key`） | PaddleOCR-VL 推理服务 API key；本地服务通常不需要。 |
-| `--vl_model` | 输出后处理使用的模型名；不是 OCR 推理服务的模型名。 |
+| `--vl_model` | 兼容参数。OCR 推理服务的模型名使用 `--vl_rec_api_model_name`。 |
 | `--ocr-device`、`--ocr-engine` | PaddleOCR-VL 与目录 OCR 的设备/推理引擎，例如 `gpu`、`cpu`、`paddle`、`onnxruntime`。 |
 | `--toc-vllm-name` | 目录识别模型名，默认 `qwen3.7-flash`。 |
 | `--toc-api-base-url`、`--toc-api-key` | 目录识别 OpenAI-compatible 服务地址与密钥；可分别由 `TOC_FORGE_API_BASE_URL` / `ALIYUN_BASE_URL` / `OPENAI_BASE_URL` 和 `TOC_FORGE_API_KEY` / `ALIYUN_API_KEY` / `OPENAI_API_KEY` 提供。 |

@@ -16,7 +16,7 @@
 | `exercise_extractor/exercise_book.py` | 习题集专用流程：有目录按目录层级整节提取，无目录整本 OCR 后按小标题层级切块；题号切分/图注/表格与 textbook 共用 |
 | `exercise_extractor/exampaper.py` | 试卷专用流程：不走目录识别，整卷全量 OCR；按题型小节切分，英文卷能把连续编号的题目表格还原为题号行；处理内嵌【答案】/【解】与文末答案区回填 |
 | `exercise_extractor/parse_md_exercises.py` | 核心切分器：把 markdown 文本按题号拆成结构化习题（与输入来源无关） |
-| `exercise_extractor/latex_text.py` | 基于 pylatexenc 将 LaTeX 转成 Unicode 纯文本，供标题归一和 bbox 文本匹配使用，不改写输出内容 |
+| `exercise_extractor/latex_text.py` | Markdown 公式排版；基于 pylatexenc 将 LaTeX 转成 Unicode 纯文本，供标题归一和 bbox 文本匹配使用 |
 | `exercise_extractor/exercise_bbox.py` | 题目坐标映射：读取 PaddleOCR-VL 的 `page.json`，按页码、题号和题目文本把结构化习题匹配到 `parsing_res_list`，生成题目级 bbox |
 | `exercise_extractor/textbook_regions.py` | 教材编号小节从 PDF 文字层定位匹配节号的 Exercises 标题；无编号 Exercises 标题可依据题号归属父级小节，也定位章末独立的 Problems/Exercises 标题，修正隐式习题范围并保留 OCR 页标；扫描件保留节尾搜索 |
 | `exercise_extractor/toc_detect.py` | 纯目录树判断：习题章节识别、前后置内容跳过、是否启用节尾搜索 |
@@ -25,7 +25,7 @@
 | `exercise_extractor/postprocess.py` | 后处理：统计报告、导出每节 md/JSON 与 report.json（内部树用 `write_outputs`，公共 Markdown section 用 `write_public_outputs`）、控制台摘要 |
 | `exercise_extractor/public_schema.py` | 内部目录树到扁平公共 section JSON 的适配层，固定 section/Exercise 字段并移除 `children` 与临时字段 |
 | `exercise_extractor/review/` | Markdown 习题 LLM 审校包：`basic_review.py` 负责基础标点/KaTeX 修复，`math_review.py` 保留后续 SymPy 工具核验（OpenAI-compatible） |
-| `exercise_extractor/utils.py` | 基础工具：页面转图像、文件 SHA256 哈希、markdown 块公式修复 |
+| `exercise_extractor/utils.py` | 基础工具：页面转图像、文件 SHA256 哈希 |
 | `main.py`（仓库根） | 兼容入口 shim：`python main.py ...` 等价于 `python -m exercise_extractor ...` |
 | `pyproject.toml` | pip 打包配置（setuptools），console script `exercise-extractor` |
 | `start_minio.sh` | 启动本地 MinIO docker（S3 兼容 OSS 后端）：默认 http://127.0.0.1:9000，minioadmin/minioadmin，桶 exercises 并设为公开读；环境变量可覆盖 |
@@ -45,5 +45,7 @@
 4. **extract_exercises**（extraction.py）：切分、按小节过滤、处理隐式节尾习题、题号重排为 1,2,3…（原题号保留在 `original_number`）。
 5. **answers.extract_and_match**：对 `is_answers` 节点拼页、按小标题切块、与习题节点匹配并校验题数，结果写入 `node["answer_sections"]`。
 6. **write_outputs**（postprocess.py）：导出每节一个 markdown（题号用 `*N.*` 行内斜体）、同名 section JSON（不含 `children`）和 `report.json`（统计报告）；不再写总的 `exercises.json`。
+
+PDF 和图片提取在章节输出前统一题干、解答和答案的公式排版。行内公式去掉分隔符内侧空白，块公式的两侧 `$$` 各自独占一行，与相邻正文间隔一个空行。OCR 页缓存直接保存模型结果，旧缓存继续复用。
 
 exampaper 分支不经过第 1/5 步：`build_sections` 先返回整卷根节点（不跑 toc_forge），`ocr_pages` 全量 OCR，`exampaper.extract_exercises` 按题型小节切分并处理答案，最终将各题型作为根节点下的独立 section 子节点输出。

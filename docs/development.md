@@ -32,7 +32,7 @@ SMOKE_TEST_FULL_PIPELINE_DOC_TYPE=exampaper SMOKE_TEST_FULL_PIPELINE_PDF=... pyt
 
 CLI 的 OCR 引擎参数：`--vl_server_url`（旧名，兼容）、`--vl_rec_backend`、
 `--vl_rec_max_concurrency`、`--vl_rec_api_model_name`；
-`--vl_model` 只控制输出后处理（含 PaddleOCR 时启用块公式修复）。
+`--vl_model` 作为兼容参数保留。公式排版由提取后处理统一规范。
 推理设备/引擎：`--ocr-device`/`--ocr-engine`（PaddleOCR-VL）、
 `--toc-device`/`--toc-engine`（toc_forge，如 engine="onnxruntime"
 使用模型目录下的 inference.onnx），默认 None 交给各库自行决定。

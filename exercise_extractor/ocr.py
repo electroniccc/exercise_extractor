@@ -39,7 +39,7 @@ from .ocr_defaults import (
     OCR_LAYOUT_MODEL_NAME,
     OCR_PIPELINE_VERSION,
 )
-from .utils import fix_markdown_block_latex, image_from_page
+from .utils import image_from_page
 
 logger = logging.getLogger(__name__)
 
@@ -266,7 +266,7 @@ def create_ocr_pipeline(args: argparse.Namespace) -> PaddleOCRVL:
 
 
 def _save_ocr_result(
-    res, page_num: int, markdown_path: str, vl_model: str, *, replace_ready: bool = False
+    res, page_num: int, markdown_path: str, *, replace_ready: bool = False
 ) -> None:
     """把单页结果写到临时目录，校验 Markdown/JSON 后原子发布。"""
     if page_cache_is_ready(markdown_path, page_num) and not replace_ready:
@@ -282,10 +282,6 @@ def _save_ocr_result(
         res.save_to_json(
             save_path=os.path.join(staging_dir, "page.json"), ensure_ascii=False
         )
-        # paddleocrvl 小 bug：$$ 块公式首尾带空格，VSCode preview 渲染不了。
-        # 后处理也在临时目录完成，最终目录始终只出现完整版本。
-        if "PaddleOCR" in vl_model:
-            fix_markdown_block_latex(staging_dir)
         publish_page_cache(staging_dir, markdown_path, page_num, replace_ready=replace_ready)
         clear_page_failure(markdown_path, page_num)
     finally:
@@ -320,7 +316,7 @@ def _retry_answer_lines(res, image, markdown_path: str, pipeline: PaddleOCRVL):
 
 
 def _repair_cached_answer_lines(
-    doc, sections: list[SectionNode], markdown_path: str, vl_model: str,
+    doc, sections: list[SectionNode], markdown_path: str,
     pipeline: PaddleOCRVL, *, skip_pages: set[int],
 ) -> None:
     """Revisit old bad caches without invalidating every healthy OCR page."""
@@ -356,7 +352,7 @@ def _repair_cached_answer_lines(
             result = next(pipeline.predict_iter([cleaned]))
             if is_repetition_garbage(_ocr_result_markdown(result, markdown_path)):
                 continue
-            _save_ocr_result(result, page_num, markdown_path, vl_model, replace_ready=True)
+            _save_ocr_result(result, page_num, markdown_path, replace_ready=True)
             logger.info("修复第 %d 页旧 OCR 答题线乱码缓存（%d 条线）", page_num, line_count)
         except Exception as error:
             logger.warning("第 %d 页旧 OCR 缓存修复失败，保留原结果: %s", page_num, error)
@@ -407,7 +403,7 @@ def _cache_declared_blank_page(markdown_path: str, page_num: int) -> None:
 
 
 def _ocr_single_page(
-    doc, page_num: int, markdown_path: str, vl_model: str, pipeline: PaddleOCRVL
+    doc, page_num: int, markdown_path: str, pipeline: PaddleOCRVL
 ) -> None:
     """单页 OCR；失败时记录 FAILED 标记并跳过，不让整本中断。"""
     if page_cache_is_ready(markdown_path, page_num):
@@ -416,7 +412,7 @@ def _ocr_single_page(
         img = image_from_page(doc[page_num - 1])
         res = next(pipeline.predict_iter([img]))
         res = _retry_answer_lines(res, img, markdown_path, pipeline)
-        _save_ocr_result(res, page_num, markdown_path, vl_model)
+        _save_ocr_result(res, page_num, markdown_path)
     except Exception as e:
         logger.error("第 %d 页 OCR 失败，跳过: %s", page_num, e)
         record_page_failure(markdown_path, page_num, e)
@@ -476,9 +472,7 @@ def _ocr_pages_locked(
                     if idx >= len(batch_pages):
                         break
                     res = _retry_answer_lines(res, imgs[idx], markdown_path, pipeline)
-                    _save_ocr_result(
-                        res, batch_pages[idx], markdown_path, args.vl_model
-                    )
+                    _save_ocr_result(res, batch_pages[idx], markdown_path)
                 # 服务端可能正常结束却少返回页面；只补本批的缺页。
                 missing = [
                     p for p in batch_pages
@@ -492,7 +486,7 @@ def _ocr_pages_locked(
                     fallback_pipeline = create_ocr_pipeline(args)
                     for page_num in missing:
                         _ocr_single_page(
-                            doc, page_num, markdown_path, args.vl_model,
+                            doc, page_num, markdown_path,
                             fallback_pipeline,
                         )
             except Exception as e:
@@ -502,11 +496,11 @@ def _ocr_pages_locked(
                 pipeline = fallback_pipeline
                 for page_num in batch_pages:
                     _ocr_single_page(
-                        doc, page_num, markdown_path, args.vl_model,
+                        doc, page_num, markdown_path,
                         fallback_pipeline,
                     )
         _repair_cached_answer_lines(
-            doc, sections, markdown_path, args.vl_model, pipeline,
+            doc, sections, markdown_path, pipeline,
             skip_pages=new_pages,
         )
     finally:

@@ -1,30 +1,78 @@
-"""将 LaTeX 文本转换为 Unicode 纯文本，供内部比较使用。"""
+"""LaTeX 的 Markdown 排版及内部文本比较。"""
 
 from functools import lru_cache
 import re
 
 from pylatexenc.latex2text import LatexNodes2Text
 
-_DISPLAY_MATH_RE = re.compile(r"(?<!\$)\$\$(.+?)\$\$(?!\$)", re.DOTALL)
+_MARKDOWN_MATH_RE = re.compile(
+    r"(?P<literal>^[ \t]{0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n"
+    r"[\s\S]*?(?:^[ \t]{0,3}(?P=fence)[`~]*[ \t]*(?=\r?$)|\Z)"
+    r"|(?P<ticks>`+)(?!`)[\s\S]*?(?<!`)(?P=ticks)(?!`)"
+    r"|<!--[\s\S]*?(?:-->|\Z)|\\[\\$`])"
+    r"|(?<!\$)\$\$(?!\$)(?P<display>(?:\\[\s\S]|(?!\$\$)[^\\])*?)\$\$(?!\$)"
+    r"|\\\[(?P<bracket>(?:\\[\s\S]|[^\\])*?)\\\]"
+    r"|(?<!\$)\$(?!\$)(?P<inline>(?:\\[^\r\n]|[^\\$\r\n])+?)\$(?![\d$])"
+    r"|\\\((?P<paren>(?:\\[^\r\n]|[^\\\r\n])*?)\\\)",
+    re.MULTILINE,
+)
 
 
 def normalize_display_math(text: str) -> str:
-    """去除 $$ 块级公式内部及前后的多余空格，并保证其独立成段以便 KaTeX 渲染。"""
+    """保留 Markdown 入口的显示公式处理，已标准化的块公式保持逐行格式。"""
     if not text or "$$" not in text:
         return text
 
-    def _replace(match: re.Match[str]) -> str:
-        formula = match.group(1).strip()
+    def replace(match: re.Match[str]) -> str:
+        original = match["display"]
+        if original is None:
+            return match[0]
+        formula = original.strip()
         if not formula:
             return ""
+        if original.startswith("\n") and original.endswith("\n"):
+            return match[0]
         return f"\n\n$${formula}$$\n\n"
 
-    normalized = _DISPLAY_MATH_RE.sub(_replace, text)
+    normalized = _MARKDOWN_MATH_RE.sub(replace, text)
+    if normalized == text:
+        return text
     normalized = re.sub(r"[ \t]+\n", "\n", normalized)
     normalized = re.sub(r"\n[ \t]+(?=\$\$)", "\n", normalized)
     normalized = re.sub(r"\$\$\n\n[ \t]+", "$$\n\n", normalized)
-    normalized = re.sub(r"\n{3,}", "\n\n", normalized)
-    return normalized.strip()
+    return re.sub(r"\n{3,}", "\n\n", normalized).strip()
+
+
+def normalize_ocr_math(text: str) -> str:
+    """规范 OCR 文本中块公式的分隔符、段落空行和行内公式边界。"""
+    if not text or not any(mark in text for mark in ("$", r"\[", r"\(")):
+        return text
+
+    blocks: list[str] = []
+    prose: list[str] = []
+    offset = 0
+    for match in _MARKDOWN_MATH_RE.finditer(text):
+        prose.append(text[offset:match.start()])
+        offset = match.end()
+        display = (match["display"] or match["bracket"] or "").strip()
+        inline = (match["inline"] or match["paren"] or "").strip()
+        if display:
+            before = "".join(prose).strip()
+            if before:
+                blocks.append(before)
+            blocks.append(f"$$\n{display}\n$$")
+            prose.clear()
+        elif inline:
+            prose.append(f"${inline}$")
+        else:
+            prose.append(match[0])
+
+    tail = "".join(prose) + text[offset:]
+    if not blocks:
+        return tail
+    if tail.strip():
+        blocks.append(tail.strip())
+    return "\n\n".join(blocks)
 
 
 @lru_cache(maxsize=1)

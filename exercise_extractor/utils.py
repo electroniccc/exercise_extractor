@@ -1,6 +1,4 @@
 import hashlib
-import os
-import re
 
 import cv2
 import numpy as np
@@ -29,24 +27,3 @@ def compute_file_hash(filepath: str) -> str:
         for chunk in iter(lambda: f.read(65536), b""):
             sha.update(chunk)
     return sha.hexdigest()[:32]
-
-
-def fix_markdown_block_latex(markdown_file_path: str) -> None:
-    """修 PaddleOCR-VL 的小 bug：$$ 块公式首尾带空格，VSCode preview 渲染不了。
-
-    仅方便本地调试；不影响后续切分逻辑。
-    """
-    for f in os.listdir(markdown_file_path):
-        if os.path.isfile(os.path.join(markdown_file_path, f)) and f.endswith(".md"):
-            file_path = os.path.join(markdown_file_path, f)
-            with open(file_path, "r+", encoding="utf-8", errors="ignore") as file:
-                content = file.read()
-
-                def replacer(match):
-                    item = match.group(1)
-                    return f"{item}\n"
-
-                content = re.sub(r"\s(\$\$.+?\$\$)\s\n", replacer, content)
-                file.seek(0)
-                file.write(content)
-                file.truncate()

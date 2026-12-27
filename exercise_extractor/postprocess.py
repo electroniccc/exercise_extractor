@@ -13,7 +13,7 @@ import re
 from typing import NotRequired, TypedDict
 
 from .extraction import SectionNode
-from .latex_text import normalize_display_math
+from .latex_text import normalize_display_math, normalize_ocr_math
 from .ocr_cache import page_cache_is_ready
 from .public_schema import _public_section_title, public_section_from_node
 
@@ -106,6 +106,17 @@ def collect_report(
     return report
 
 
+def normalize_ocr_exercise_math(node: SectionNode) -> None:
+    """统一已切分的 OCR 题干、解答和答案中的公式排版。"""
+    groups = [node.get("exercises", [])]
+    groups.extend(section.get("answers", []) for section in node.get("answer_sections", []))
+    for exercises in groups:
+        for exercise in exercises:
+            for field in ("content", "solution_steps", "answer"):
+                if exercise.get(field):
+                    exercise[field] = normalize_ocr_math(exercise[field])
+
+
 def render_exercise_markdown(
     node: SectionNode, *, include_section_headings: bool = True
 ) -> str:
@@ -136,7 +147,8 @@ def render_exercise_markdown(
             last_section = section_norm
         sep = item.get("separator", ".")
         content = normalize_display_math(str(item["content"]))
-        chunks.append(f"*{item['number']}{sep}* {content}\n\n")
+        gap = "\n\n" if content.startswith("$$\n") else " "
+        chunks.append(f"*{item['number']}{sep}*{gap}{content}\n\n")
         if item.get("solution_steps"):
             solution = normalize_display_math(str(item["solution_steps"]).strip())
             solution_label = "证" if item.get("question_type") == "proof" else "解"
@@ -168,7 +180,9 @@ def render_answer_markdown(node: SectionNode) -> str:
             )
         for item in sec["answers"]:
             sep = item.get("separator", ".")
-            chunks.append(f"*{item['number']}{sep}* {item['content']}\n\n")
+            content = item["content"]
+            gap = "\n\n" if content.startswith("$$\n") else " "
+            chunks.append(f"*{item['number']}{sep}*{gap}{content}\n\n")
     return "".join(chunks)
 
 
