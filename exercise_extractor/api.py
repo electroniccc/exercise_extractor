@@ -10,17 +10,17 @@ import os
 import hashlib
 import re
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import Optional
-
-from .llm_usage import UsageCallback
 
 import pymupdf
 
 from . import answers, exampaper
 from .exercise_book import _normalize_exercise_prefixes
 from .extraction import attach_figures, convert_exercise_tables, extract_figures
+from .llm_usage import UsageCallback
 from .ocr_defaults import (
     DEFAULT_VL_REC_API_MODEL_NAME,
     DEFAULT_VL_REC_BACKEND,
@@ -38,6 +38,10 @@ from .toc_detect import is_answers_title
 # ``extract_exercise`` 的文件输入类型；Markdown 是独立的字符串入口。
 SUPPORTED_SOURCE_TYPES = ("pdf", "image")
 _IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
+# The streaming Web request supplies a checkpoint without changing the public API signature.
+_extraction_cancel_check: ContextVar[Callable[[], None] | None] = ContextVar(
+    "extraction_cancel_check", default=None,
+)
 
 
 def _image_group_hash(paths: list[str]) -> str:
@@ -541,11 +545,20 @@ def extract_exercise(
         analysis_workers=analysis_workers,
         analysis_multiprocessing=analysis_multiprocessing,
         analysis_threshold_mb=analysis_threshold_mb,
+        check_cancelled=_extraction_cancel_check.get(),
     )
     internal_sections = iter_sections(args, write_outputs_enabled=write_outputs)
     document_name = args.document_name
 
     def public_sections() -> Iterator[dict]:
+        try:
+            yield from convert_sections()
+        finally:
+            close = getattr(internal_sections, "close", None)
+            if close is not None:
+                close()
+
+    def convert_sections() -> Iterator[dict]:
         for node in internal_sections:
             if node.get("is_answers"):
                 # 答案节点是供调用方传给 match_answers 的固定 JSON section，

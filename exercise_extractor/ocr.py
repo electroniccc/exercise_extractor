@@ -7,12 +7,14 @@
 """
 
 import argparse
+from concurrent.futures import CancelledError
 import json
 import logging
 import os
 import re
 import tempfile
 import time
+from typing import Callable
 
 import pymupdf
 import toc_forge
@@ -317,7 +319,7 @@ def _retry_answer_lines(res, image, markdown_path: str, pipeline: PaddleOCRVL):
 
 def _repair_cached_answer_lines(
     doc, sections: list[SectionNode], markdown_path: str,
-    pipeline: PaddleOCRVL, *, skip_pages: set[int],
+    pipeline: PaddleOCRVL, *, skip_pages: set[int], check_cancelled: Callable[[], None],
 ) -> None:
     """Revisit old bad caches without invalidating every healthy OCR page."""
     if not os.path.isdir(markdown_path):
@@ -334,6 +336,7 @@ def _repair_cached_answer_lines(
     for section in sections:
         visit(section)
     for entry in os.scandir(markdown_path):
+        check_cancelled()
         if not entry.is_dir() or not re.fullmatch(r"page_\d+", entry.name):
             continue
         page_num = int(entry.name[5:])
@@ -348,6 +351,7 @@ def _repair_cached_answer_lines(
         cleaned, line_count = mask_answer_lines(image)
         if not line_count:
             continue
+        check_cancelled()
         try:
             result = next(pipeline.predict_iter([cleaned]))
             if is_repetition_garbage(_ocr_result_markdown(result, markdown_path)):
@@ -403,16 +407,21 @@ def _cache_declared_blank_page(markdown_path: str, page_num: int) -> None:
 
 
 def _ocr_single_page(
-    doc, page_num: int, markdown_path: str, pipeline: PaddleOCRVL
+    doc, page_num: int, markdown_path: str, pipeline: PaddleOCRVL,
+    check_cancelled: Callable[[], None],
 ) -> None:
     """单页 OCR；失败时记录 FAILED 标记并跳过，不让整本中断。"""
     if page_cache_is_ready(markdown_path, page_num):
         return
     try:
         img = image_from_page(doc[page_num - 1])
+        check_cancelled()
         res = next(pipeline.predict_iter([img]))
+        check_cancelled()
         res = _retry_answer_lines(res, img, markdown_path, pipeline)
         _save_ocr_result(res, page_num, markdown_path)
+    except CancelledError:
+        raise
     except Exception as e:
         logger.error("第 %d 页 OCR 失败，跳过: %s", page_num, e)
         record_page_failure(markdown_path, page_num, e)
@@ -425,7 +434,7 @@ def ocr_pages(
     pipeline: PaddleOCRVL,
 ) -> None:
     """在 PDF hash 文件锁内补齐 OCR 页面，避免相同文档并发写缓存。"""
-    with ocr_cache_lock(markdown_path):
+    with ocr_cache_lock(markdown_path, getattr(args, "check_cancelled", None)):
         _ocr_pages_locked(args, sections, markdown_path, pipeline)
 
 
@@ -437,6 +446,7 @@ def _ocr_pages_locked(
 ) -> None:
     """锁内重新检查缺页并生产缓存；调用方不得绕过 ``ocr_pages``。"""
     # 缺页必须在取得锁之后计算：等待锁期间，另一个请求可能已经完成 OCR。
+    check_cancelled = getattr(args, "check_cancelled", None) or (lambda: None)
     pages_to_ocr = collect_pages_to_ocr(sections, markdown_path)
     new_pages = set(pages_to_ocr)
     if not pages_to_ocr:
@@ -451,11 +461,13 @@ def _ocr_pages_locked(
     logger.info("待 OCR 页面 %d 个: %s", len(pages_to_ocr), pages_to_ocr[:30])
     doc = pymupdf.open(args.input)
     try:
-        blank_pages = [
-            page_num for page_num in pages_to_ocr
-            if _page_declared_blank(doc[page_num - 1])
-        ]
+        blank_pages = []
+        for page_num in pages_to_ocr:
+            check_cancelled()
+            if _page_declared_blank(doc[page_num - 1]):
+                blank_pages.append(page_num)
         for page_num in blank_pages:
+            check_cancelled()
             _cache_declared_blank_page(markdown_path, page_num)
         if blank_pages:
             logger.info("跳过 PDF 明确标注的空白页: %s", blank_pages)
@@ -464,13 +476,16 @@ def _ocr_pages_locked(
                 if page_num not in blank_pages
             ]
         for start in range(0, len(pages_to_ocr), OCR_PAGE_BATCH_SIZE):
+            check_cancelled()
             batch_pages = pages_to_ocr[start:start + OCR_PAGE_BATCH_SIZE]
             try:
                 imgs = [image_from_page(doc[page_num - 1]) for page_num in batch_pages]
+                check_cancelled()
                 batch_results = list(pipeline.predict_iter(imgs))
                 for idx, res in enumerate(batch_results):
                     if idx >= len(batch_pages):
                         break
+                    check_cancelled()
                     res = _retry_answer_lines(res, imgs[idx], markdown_path, pipeline)
                     _save_ocr_result(res, batch_pages[idx], markdown_path)
                 # 服务端可能正常结束却少返回页面；只补本批的缺页。
@@ -479,29 +494,35 @@ def _ocr_pages_locked(
                     if not page_cache_is_ready(markdown_path, p)
                 ]
                 if missing:
+                    check_cancelled()
                     logger.warning(
                         "批量 OCR 后仍有 %d 页未产出结果，逐页补跑: %s",
                         len(missing), missing,
                     )
                     fallback_pipeline = create_ocr_pipeline(args)
                     for page_num in missing:
+                        check_cancelled()
                         _ocr_single_page(
                             doc, page_num, markdown_path,
-                            fallback_pipeline,
+                            fallback_pipeline, check_cancelled,
                         )
+            except CancelledError:
+                raise
             except Exception as e:
+                check_cancelled()
                 logger.warning("批量 OCR 失败，重建 pipeline 逐页处理并跳过失败页: %s", e)
                 # 批量异常后 paddlex 的异步状态可能已损坏，重建 pipeline。
                 fallback_pipeline = create_ocr_pipeline(args)
                 pipeline = fallback_pipeline
                 for page_num in batch_pages:
+                    check_cancelled()
                     _ocr_single_page(
                         doc, page_num, markdown_path,
-                        fallback_pipeline,
+                        fallback_pipeline, check_cancelled,
                     )
         _repair_cached_answer_lines(
             doc, sections, markdown_path, pipeline,
-            skip_pages=new_pages,
+            skip_pages=new_pages, check_cancelled=check_cancelled,
         )
     finally:
         doc.close()

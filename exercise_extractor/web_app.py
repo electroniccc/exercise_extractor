@@ -13,8 +13,10 @@ import shutil
 import tempfile
 import uuid
 import zipfile
+from concurrent.futures import CancelledError
 from pathlib import Path, PurePosixPath
-from typing import Annotated, Any, Callable, Iterator
+from threading import Event
+from typing import Annotated, Any, AsyncGenerator, Callable, Iterator
 from urllib.parse import unquote, urlsplit
 
 import anyio
@@ -27,8 +29,9 @@ from filelock import FileLock, Timeout
 from pydantic import BaseModel, StrictInt, StrictStr
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
+from starlette.types import Receive, Scope, Send
 
-from .api import _prepare_source, extract_exercise, reparse_exercises
+from .api import _extraction_cancel_check, _prepare_source, extract_exercise, reparse_exercises
 from .ocr_cache import page_cache_is_ready
 from .ocr_defaults import default_model_dir
 from .utils import compute_file_hash
@@ -113,6 +116,8 @@ def _safe_name(value: str) -> str:
 def _iter_extraction(
     paths: list[str], name: str, doc_type: str,
     settings: dict[str, Any] | None = None,
+    *,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> tuple[Iterator[dict], Path]:
     """Extract from original PDF/image paths using one frozen settings snapshot."""
     values = settings if settings is not None else get_settings()
@@ -142,13 +147,19 @@ def _iter_extraction(
     }
     # Keep original image paths so extract_exercise can preserve image input
     # semantics; prepared_source is used only for the exact OCR cache hash.
-    sections = extract_exercise(
-        paths,
-        doc_type=doc_type,
-        document_name=name,
-        ocr_cache=cache_dir,
-        **options,
-    )
+    if check_cancelled is not None:
+        check_cancelled()
+    token = _extraction_cancel_check.set(check_cancelled)
+    try:
+        sections = extract_exercise(
+            paths,
+            doc_type=doc_type,
+            document_name=name,
+            ocr_cache=cache_dir,
+            **options,
+        )
+    finally:
+        _extraction_cancel_check.reset(token)
     return sections, _cache_root(cache_dir, file_hash)
 
 
@@ -190,6 +201,8 @@ def _local_image(src: str, cache_root: Path) -> Path | None:
 def _prepare_images(
     sections: list[dict[str, Any]], cache_root: Path, result_dir: Path,
     copied: dict[str, str] | None = None,
+    *,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> dict[str, str]:
     """Copy only current-input READY cache assets and rewrite refs to ZIP-safe paths."""
     image_dir = result_dir / "images"
@@ -200,6 +213,8 @@ def _prepare_images(
             return copied[src]
         if urlsplit(src).scheme in {"http", "https"}:
             return src
+        if check_cancelled is not None:
+            check_cancelled()
         local = _local_image(src, cache_root)
         if local is None:
             raise ValueError("An extracted local image was outside this request's ready OCR cache.")
@@ -219,7 +234,10 @@ def _prepare_images(
     return copied
 
 
-def _upload_oss(images: dict[str, str], result_dir: Path, run_id: str, settings: dict[str, Any] | None = None) -> dict[str, str]:
+def _upload_oss(
+    images: dict[str, str], result_dir: Path, run_id: str, settings: dict[str, Any] | None = None,
+    check_cancelled: Callable[[], None] | None = None,
+) -> dict[str, str]:
     options = _oss_options(settings)
     if not options:
         raise ValueError("OSS storage is not configured.")
@@ -233,9 +251,13 @@ def _upload_oss(images: dict[str, str], result_dir: Path, run_id: str, settings:
     )
     client = _minio_client(cfg)
     if not client.bucket_exists(cfg.bucket):
+        if check_cancelled is not None:
+            check_cancelled()
         client.make_bucket(cfg.bucket, location=cfg.region)
     urls: dict[str, str] = {}
     for relative in images.values():
+        if check_cancelled is not None:
+            check_cancelled()
         path = result_dir / relative
         key = "/".join(part for part in (cfg.prefix.strip("/"), "web-results", run_id, relative) if part)
         content_type = "image/jpeg" if path.suffix in {".jpg", ".jpeg"} else "image/png"
@@ -290,7 +312,11 @@ def _preview_image_refs(sections: list[dict], base: str, urls: dict[str, str]) -
 def _finalize_extraction(
     result_dir: Path, sections: list[dict], copied: dict[str, str],
     document_name: str, doc_type: str, use_oss: bool, settings: dict[str, Any],
+    *,
+    check_cancelled: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
+    check = check_cancelled or (lambda: None)
+    check()
     if not any(section.get("exercises") for section in sections):
         raise HTTPException(status_code=422, detail=_NO_EXERCISES)
     run_id = result_dir.name
@@ -300,9 +326,13 @@ def _finalize_extraction(
             section_data = _write_collection(archive, sections, document_name)
             archive.writestr("images/", "")
             for relative in sorted(set(copied.values())):
+                check()
                 archive.write(result_dir / relative, relative)
+        check()
         try:
-            urls = _upload_oss(copied, result_dir, run_id, settings) if use_oss else {}
+            urls = _upload_oss(copied, result_dir, run_id, settings, check_cancelled) if use_oss else {}
+        except CancelledError:
+            raise
         except Exception as exc:
             raise HTTPException(
                 status_code=502,
@@ -311,6 +341,7 @@ def _finalize_extraction(
         metadata = {"doc_type": doc_type, "document_name": document_name, "use_oss": use_oss, "image_urls": urls}
         (result_dir / "metadata.json").write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
         payload = _result_payload(run_id, section_data, metadata)
+        check()
         os.replace(archive_path, result_dir / "collection.zip")
     return payload
 
@@ -499,6 +530,36 @@ def _stream_error_detail(exc: Exception, stage: str, hint: str, *, reading_docum
     return f"{stage}失败。{hint}"
 
 
+class _ExtractionStream(StreamingResponse):
+    def __init__(self, events: AsyncGenerator[str, None], on_close: Callable[[], None]) -> None:
+        super().__init__(
+            events, media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+        self.events = events
+        self.on_close = on_close
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # Watch for disconnects even while OCR is busy and no frames are being sent.
+        try:
+            async with anyio.create_task_group() as tasks:
+                async def watch_disconnect() -> None:
+                    await self.listen_for_disconnect(receive)
+                    tasks.cancel_scope.cancel()
+
+                tasks.start_soon(watch_disconnect)
+                try:
+                    await self.stream_response(send)
+                except OSError:
+                    pass  # Sending to a closed ASGI connection.
+                finally:
+                    tasks.cancel_scope.cancel()
+        finally:
+            self.on_close()
+            with anyio.CancelScope(shield=True):
+                await self.events.aclose()
+
+
 @app.post("/api/extract/stream")
 async def extract_stream(
     files: Annotated[list[UploadFile], File()],
@@ -509,8 +570,21 @@ async def extract_stream(
     result_dir = _results_root() / uuid.uuid4().hex
     image_base = f"/api/results/{result_dir.name}/"
     sender, receiver = anyio.create_memory_object_stream()
+    cancelled = Event()
+    worker: asyncio.Task | None = None
+
+    def check_cancelled() -> None:
+        if cancelled.is_set():
+            raise CancelledError()
+
+    def close_stream() -> None:
+        cancelled.set()
+        receiver.close()
+        if worker is None:
+            directory.cleanup()
 
     def send_event(event: str, payload: dict) -> None:
+        check_cancelled()
         frame = f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
         anyio.from_thread.run(sender.send, frame)
 
@@ -526,43 +600,52 @@ async def extract_stream(
         try:
             try:
                 with directory:
+                    check_cancelled()
                     result_dir.mkdir(parents=True, exist_ok=False)
                     stage, hint = "读取上传文件", "请确认 PDF 或图片可以正常打开。"
-                    sections, cache_root = _iter_extraction(paths, document_name, doc_type, settings)
+                    sections, cache_root = _iter_extraction(
+                        paths, document_name, doc_type, settings, check_cancelled=check_cancelled,
+                    )
                     stage, hint = "识别文档与切分习题", ocr_hint
                     local_sections = []
                     copied: dict[str, str] = {}
                     try:
                         for section in sections:
+                            check_cancelled()
                             stage, hint = "整理习题配图", "请检查 OCR 缓存中的配图是否齐全，或重新提取。"
                             local = copy.deepcopy(section)
-                            _prepare_images([local], cache_root, result_dir, copied)
+                            _prepare_images(
+                                [local], cache_root, result_dir, copied, check_cancelled=check_cancelled,
+                            )
                             local_sections.append(local)
                             preview = copy.deepcopy(local)
                             _preview_image_refs([preview], image_base, {})
                             send_event("section", {"section": preview, "image_base_url": image_base})
+                            check_cancelled()
                             stage, hint = "识别文档与切分习题", ocr_hint
                     finally:
                         close = getattr(sections, "close", None)
                         if close is not None:
                             close()
                 stage, hint = "匹配答案", "请检查原文题号和答案编号是否对应。"
+                check_cancelled()
                 local_sections = match_collection_answers(local_sections)
                 stage, hint = "生成 ZIP", "请检查服务器结果目录的写入权限和磁盘空间。"
                 result = _finalize_extraction(
                     result_dir, local_sections, copied, document_name, doc_type, use_oss, settings,
+                    check_cancelled=check_cancelled,
                 )
-                completed = True
                 send_event("complete", result)
+                completed = True
             except HTTPException as exc:
                 send_event("error", {"detail": exc.detail})
-            except (anyio.BrokenResourceError, anyio.ClosedResourceError):
+            except (CancelledError, anyio.BrokenResourceError, anyio.ClosedResourceError):
                 raise
             except Exception as exc:  # noqa: BLE001
                 reading_document = stage in {"读取上传文件", "识别文档与切分习题"}
                 detail = _stream_error_detail(exc, stage, hint, reading_document=reading_document)
                 send_event("error", {"detail": detail})
-        except (anyio.BrokenResourceError, anyio.ClosedResourceError):
+        except (CancelledError, anyio.BrokenResourceError, anyio.ClosedResourceError):
             pass  # The client disconnected.
         finally:
             if not completed:
@@ -570,6 +653,7 @@ async def extract_stream(
             anyio.from_thread.run_sync(sender.close)
 
     async def events():
+        nonlocal worker
         worker = asyncio.create_task(run_in_threadpool(produce))
         try:
             yield ": connected\n\n"
@@ -581,13 +665,10 @@ async def extract_stream(
                         break
                 yield ": keep-alive\n\n" if heartbeat.cancel_called else frame
         finally:
-            receiver.close()
+            close_stream()
         await worker
 
-    return StreamingResponse(
-        events(), media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    return _ExtractionStream(events(), close_stream)
 
 
 @app.get("/api/results/{run_id}")

@@ -7,9 +7,9 @@ import json
 import os
 import shutil
 import tempfile
-from typing import Iterator
+from typing import Callable, Iterator
 
-from filelock import FileLock
+from filelock import FileLock, Timeout
 
 
 READY_FILENAME = "READY"
@@ -34,12 +34,29 @@ def page_cache_is_ready(markdown_path: str, page_num: int) -> bool:
 
 
 @contextmanager
-def ocr_cache_lock(markdown_path: str) -> Iterator[None]:
+def ocr_cache_lock(
+    markdown_path: str, check_cancelled: Callable[[], None] | None = None,
+) -> Iterator[None]:
     """按 PDF hash 目录串行化 OCR 缓存生产，兼容线程和本机多进程。"""
     hash_dir = os.path.dirname(os.path.abspath(markdown_path))
     os.makedirs(hash_dir, exist_ok=True)
-    with FileLock(os.path.join(hash_dir, ".ocr.lock")):
+    lock = FileLock(os.path.join(hash_dir, ".ocr.lock"))
+    if check_cancelled is None:
+        with lock:
+            yield
+        return
+    while True:
+        check_cancelled()
+        try:
+            lock.acquire(timeout=0.25)
+            break
+        except Timeout:
+            continue
+    try:
+        check_cancelled()
         yield
+    finally:
+        lock.release()
 
 
 def create_page_staging_dir(markdown_path: str, page_num: int) -> str:

@@ -160,6 +160,8 @@ def iter_sections(
     答案，保证流式返回的每个节点同样带 answer/solution_steps。
     CLI（run_pipeline）保持整树一次处理；对外 API 用本生成器。
     """
+    check_cancelled = getattr(args, "check_cancelled", None) or (lambda: None)
+    check_cancelled()
     if write_outputs_enabled:
         if not args.output:
             raise ValueError("write_outputs=True 时需要提供 output_dir")
@@ -172,6 +174,7 @@ def iter_sections(
         args,
         usage_callback=getattr(args, "llm_usage_callback", None),
     )
+    check_cancelled()
     logger.info("目录与习题区域识别完成: elapsed=%.1fs", time.perf_counter() - section_build_started)
     file_hash = compute_file_hash(args.input)
     logger.info("filename: %s, hash: %s", os.path.basename(args.input), file_hash)
@@ -196,6 +199,7 @@ def iter_sections(
     answer_sections_all: list = []
     for node in answer_nodes:
         ocr_pages(args, [node], markdown_path, pipeline)
+        check_cancelled()
         combine_section_pages([node], markdown_path)
         secs = answers.split_answer_sections(node.get("exercise_content", ""))
         for sec in secs:
@@ -241,6 +245,7 @@ def iter_sections(
         def prepare_events(nodes: list, path: str, parent_title: str | None = None):
             nonlocal next_token
             for node in nodes:
+                check_cancelled()
                 node_path = f"{path}/{node['title']}" if path else node["title"]
                 node["_section_path"] = node_path
                 if node.get("is_answers"):
@@ -251,6 +256,7 @@ def iter_sections(
                     continue
                 if node.get("has_exercise"):
                     ocr_pages(args, [node], markdown_path, pipeline)
+                    check_cancelled()
                     combine_section_pages([node], markdown_path)
                     token = next_token
                     next_token += 1
@@ -292,6 +298,7 @@ def iter_sections(
         ordered_results = iter_analysis_events(events, analysis_workers)
         try:
             for event, result in ordered_results:
+                check_cancelled()
                 if isinstance(event, tuple) and event[0] == "answer":
                     _, node, node_path = event
                     if oss_cfg:
@@ -379,6 +386,7 @@ def iter_sections(
     # 3) 按树序逐节 OCR → 拼页 → 切分 → 回填答案 → yield
     def walk(nodes: list, path: str):
         for node in nodes:
+            check_cancelled()
             node_path = f"{path}/{node['title']}" if path else node["title"]
             node["_section_path"] = node_path
             if node.get("is_answers"):
@@ -391,6 +399,7 @@ def iter_sections(
                 continue
             if node.get("has_exercise"):
                 ocr_pages(args, [node], markdown_path, pipeline)
+                check_cancelled()
                 combine_section_pages([node], markdown_path)
                 # 提取器可能会把无效的隐式节尾节点从传入列表中移除
                 # （例如题号不连续的尾部正文）。流式流程必须检查这个结果，

@@ -96,6 +96,8 @@ function matchingScrollTop(source: HTMLElement, target: HTMLElement): number {
 
 export default function App() {
   const [uploading, setUploading] = useState(false);
+  const [extractionStopped, setExtractionStopped] = useState(false);
+  const extractionRequestRef = useRef<AbortController | null>(null);
   const [ossAvailable, setOssAvailable] = useState(false);
   const [result, setResult] = useState<ExtractionResult | null>(null);
   const [preview, setPreview] = useState<ExtractionPreview | null>(null);
@@ -221,6 +223,12 @@ export default function App() {
       .catch(() => setOssAvailable(false));
   }, []);
 
+  useEffect(() => () => {
+    const request = extractionRequestRef.current;
+    extractionRequestRef.current = null;
+    request?.abort();
+  }, []);
+
   useEffect(() => {
     void refreshOcrStatus();
     const interval = window.setInterval(() => void refreshOcrStatus(), 30_000);
@@ -303,7 +311,11 @@ export default function App() {
     docType: DocType,
     useOss: boolean,
   ) => {
+    if (extractionRequestRef.current) return;
+    const controller = new AbortController();
+    extractionRequestRef.current = controller;
     setUploading(true);
+    setExtractionStopped(false);
     setError("");
     setResult(null);
     setPreview(null);
@@ -317,12 +329,15 @@ export default function App() {
     body.append("doc_type", docType);
     body.append("use_oss", String(useOss));
     try {
-      const response = await requestApi("/api/extract/stream", { method: "POST", body });
+      const response = await requestApi("/api/extract/stream", {
+        method: "POST", body, signal: controller.signal,
+      });
       if (!response.ok) {
         throw httpError(response, await response.json().catch(() => null));
       }
       let receivedSection = false;
       for await (const { event, data } of readExtractionEvents(response)) {
+        if (extractionRequestRef.current !== controller) return;
         if (event === "section") {
           const { section, image_base_url } = data as { section: Section; image_base_url: string };
           setPreview((previous) => ({ sections: [...(previous?.sections ?? []), section], image_base_url }));
@@ -342,11 +357,28 @@ export default function App() {
       }
       throw new Error("连接在收到完整提取结果前关闭。请检查网络或 Web 服务是否重启，再重新提取。");
     } catch (reason) {
-      setPreview(null);
-      setError(reason instanceof Error ? reason.message : "提取失败。请检查 Web 服务日志。");
+      if (extractionRequestRef.current === controller) {
+        setPreview(null);
+        setError(reason instanceof Error ? reason.message : "提取失败。请检查 Web 服务日志。");
+      }
     } finally {
-      setUploading(false);
+      if (extractionRequestRef.current === controller) {
+        extractionRequestRef.current = null;
+        setUploading(false);
+      }
     }
+  };
+
+  const stopExtraction = () => {
+    const controller = extractionRequestRef.current;
+    if (!controller) return;
+    extractionRequestRef.current = null;
+    controller.abort();
+    setUploading(false);
+    setPreview(null);
+    setSelectedIndex(null);
+    setJumpToPage(null);
+    setExtractionStopped(true);
   };
 
   const saveDrafts = async () => {
@@ -430,6 +462,7 @@ export default function App() {
     saveRequestRef.current = null;
     setSaving(false);
     setSaved(false);
+    setExtractionStopped(false);
     setResult(null);
     setPreview(null);
     setSourceDrafts({});
@@ -479,6 +512,8 @@ export default function App() {
               uploading={uploading}
               ossAvailable={ossAvailable}
               onUpload={handleUpload}
+              onStopExtraction={stopExtraction}
+              onFilesChange={() => setExtractionStopped(false)}
               extractButtonHost={extractButtonHost}
               extracted={Boolean(result)}
               jumpToPage={jumpToPage}
@@ -616,6 +651,10 @@ export default function App() {
               ) : uploading ? (
                 <div className="extract-running" role="status">
                   正在识别并整理习题…
+                </div>
+              ) : extractionStopped ? (
+                <div className="extract-running" role="status">
+                  已终止提取。可以使用当前文件重新开始。
                 </div>
               ) : (
                 <div className="extract-empty-hint">

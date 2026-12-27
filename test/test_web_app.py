@@ -240,6 +240,70 @@ class TestWebApp(unittest.TestCase):
             self.assertNotIn('private OCR service failure', response.text)
             self.assertEqual(list(Path(directory).iterdir()), [])
 
+    def test_stream_disconnect_stops_the_worker_and_removes_partial_results(self):
+        with tempfile.TemporaryDirectory() as directory:
+            results = Path(directory) / 'results'
+            cache_root, image = self._ready_cache(Path(directory) / 'cache' / 'markdown')
+            staged_paths = []
+            processing_next = threading.Event()
+            worker_stopped = threading.Event()
+
+            def fake_extraction(paths, *args, check_cancelled):
+                staged_paths.extend(map(Path, paths))
+
+                def sections():
+                    try:
+                        yield self._section(str(image))[0]
+                        processing_next.set()
+                        for _ in range(300):
+                            check_cancelled()
+                            worker_stopped.wait(0.01)
+                        raise RuntimeError('worker did not receive cancellation')
+                    finally:
+                        worker_stopped.set()
+
+                return sections(), cache_root
+
+            async def disconnect():
+                preview_sent = asyncio.Event()
+                frames = []
+                response = await extract_stream(
+                    [UploadFile(BytesIO(b'pdf'), filename='source.pdf')], 'textbook', False,
+                )
+
+                async def receive():
+                    await preview_sent.wait()
+                    self.assertTrue(await asyncio.to_thread(processing_next.wait, 3))
+                    return {'type': 'http.disconnect'}
+
+                async def send(message):
+                    body = message.get('body', b'').decode()
+                    if body:
+                        frames.append(body)
+                    if body.startswith('event: section'):
+                        preview_sent.set()
+
+                await asyncio.wait_for(
+                    response({'type': 'http', 'asgi': {'spec_version': '2.4'}}, receive, send),
+                    timeout=3,
+                )
+                self.assertTrue(await asyncio.to_thread(worker_stopped.wait, 3))
+
+                async def wait_for_cleanup():
+                    while any(results.iterdir()):
+                        await asyncio.sleep(0.01)
+
+                await asyncio.wait_for(wait_for_cleanup(), timeout=3)
+                self.assertTrue(staged_paths)
+                self.assertTrue(all(not path.exists() for path in staged_paths))
+                self.assertEqual(len(frames), 2)
+                self.assertTrue(image.is_file())
+
+            with patch.dict(os.environ, {'EXERCISE_EXTRACTOR_WEB_RESULTS_DIR': str(results)}), patch(
+                'exercise_extractor.web_app._iter_extraction', side_effect=fake_extraction,
+            ):
+                asyncio.run(disconnect())
+
     def test_stream_explains_wrapped_ocr_timeout(self):
         def sections():
             yield self._section()[0]
@@ -293,7 +357,7 @@ class TestWebApp(unittest.TestCase):
                 'EXERCISE_EXTRACTOR_OSS_SECRET_KEY': 'secret',
                 'EXERCISE_EXTRACTOR_OSS_BUCKET': 'exercises',
             }
-            def public_urls(images, result_dir, run_id, settings):
+            def public_urls(images, result_dir, run_id, settings, check_cancelled):
                 return {relative: f'https://images.example/{run_id}/{relative}' for relative in images.values()}
             with patch.dict(os.environ, env), patch(
                     'exercise_extractor.web_app._run_extraction',

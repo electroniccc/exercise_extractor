@@ -10,6 +10,7 @@ type Props = {
   uploading: boolean;
   ossAvailable: boolean;
   onUpload: (files: File[], docType: DocType, useOss: boolean) => void;
+  onStopExtraction: () => void;
   onFilesChange?: (files: File[]) => void;
   extractButtonHost?: HTMLElement | null;
   initialFiles?: File[];
@@ -34,6 +35,7 @@ export default function UploadPanel({
   uploading,
   ossAvailable,
   onUpload,
+  onStopExtraction,
   onFilesChange,
   extractButtonHost,
   initialFiles = [],
@@ -187,11 +189,14 @@ export default function UploadPanel({
             {files.length} PDF
           </Button>
         )}
-        {files.length > 0 && (
+        {uploading ? (
+          <Button size="small" danger onClick={onStopExtraction}>
+            终止提取
+          </Button>
+        ) : files.length > 0 && (
           <Button
             size="small"
             onClick={extracted ? onReset : () => commitFiles([])}
-            disabled={uploading}
           >
             重新选择
           </Button>
