@@ -38,6 +38,7 @@ class Exercise(TypedDict, total=False):
 
 # 题号后常见分隔符：半角句点 / 全角句点 / 顿号 / 半角右括号 / 全角右括号（捕获组）
 _NUMBER_SEPARATOR = r"\\?([.．、)）])"
+_RIGHT_PAREN_SEPARATORS = (")", "）")
 NAMED_EXERCISE_RE = re.compile(
     r"^\s*(?:#{1,6}\s*)?\*{0,2}(?:Exercise|Problem|Question)\s+"
     r"(\d+(?:\.\d+)*)(?:[.:])?\*{0,2}(?:\s+(.*)|\s*)$",
@@ -768,7 +769,7 @@ def _looks_like_restarted_sequence(
     lines: list[str], start_idx: int, prev_key: tuple[int, ...], sep: str | None
 ) -> bool:
     """判断 1. 是否开启了一组新的连续题号序列（例如 OCR 漏掉小节标题）。"""
-    if len(prev_key) != 1 or prev_key[0] < 2 or sep in (")", "）"):
+    if len(prev_key) != 1 or prev_key[0] < 2 or sep in _RIGHT_PAREN_SEPARATORS:
         return False
     expected_next = 2
     max_seen = 1
@@ -785,7 +786,7 @@ def _looks_like_restarted_sequence(
         match = EXERCISE_NUM_RE.match(line) or _ESCAPED_EXERCISE_NUMBER_RE.match(line)
         if not match:
             continue
-        if match.lastindex and match.lastindex >= 2 and match.group(2) in (")", "）"):
+        if match.lastindex and match.lastindex >= 2 and match.group(2) in _RIGHT_PAREN_SEPARATORS:
             continue
         key = parse_number_key(match.group(1))
         if key and len(key) == 1 and key[0] == expected_next:
@@ -806,6 +807,7 @@ def split_exercises(
 
     规则（结构驱动，不针对特定教材）：
     - 行首 "N + 分隔符" 且题号单调递增 → 新题
+    - 其他题号格式下从 1) 开始的连续右括号编号 → 归入当前题
     - "N–M 共用要求" 紧接 N 号题时 → 原文复制到 N 至 M 号题的题干
     - "For the following exercises" 无编号要求 → 只放在下一道题的题干前
     - "# 开头的标题行" → 结束当前题、重置题号序列，标题记为小节名（section）
@@ -830,6 +832,7 @@ def split_exercises(
     current: list[str] = []  # 当前习题的文本行
     current_num: str | None = None
     current_sep: str | None = None
+    previous_subquestion = 0
     current_section: str | None = None
     prev_key: tuple[int, ...] = ()  # 上一道题的题号（整数元组），用于单调性判断
     leading: list[str] = []  # 第一道题之前的内容（可能是上一题的尾巴，也可能是正文噪声）
@@ -849,6 +852,7 @@ def split_exercises(
     def flush() -> None:
         nonlocal current, current_num, current_sep, current_section
         nonlocal exercise_start_page, exercise_end_page
+        nonlocal previous_subquestion
         if current_num is not None:
             text = "\n".join(current).strip()
             if text:
@@ -866,6 +870,7 @@ def split_exercises(
             current = []
             current_num = None
             current_sep = None
+            previous_subquestion = 0
             exercise_start_page = None
             exercise_end_page = None
 
@@ -1089,10 +1094,23 @@ def split_exercises(
                     sep = None
                     stripped = None
 
+        # 当前大题使用其他分隔符时，从 1) 开始的连续编号属于题内小问。
+        # 另行跟踪这组编号，避免小问超过大题题号后影响下一道大题的判定。
+        is_subquestion = (
+            current_num is not None
+            and current_sep not in _RIGHT_PAREN_SEPARATORS
+            and sep in _RIGHT_PAREN_SEPARATORS
+            and not is_range_number
+            and num_key[-1] in (1, previous_subquestion + 1)
+            and not _EXPLICIT_MARKDOWN_EXERCISE_RE.match(line)
+        )
+        if is_subquestion:
+            previous_subquestion = num_key[-1]
+
         # 一个标题区间内，真正的题号序列不会从 ``1.`` 突然变成 ``74.000``
         # 或反过来。多级题号当然仍支持，但必须保持同一层级；这也是 OCR 漏掉
         # 显示公式定界符时，对公式小数误判的第二层防线。
-        is_new_exercise = num_key is not None and (
+        is_new_exercise = num_key is not None and not is_subquestion and (
             not prev_key
             or (
                 len(num_key) == len(prev_key)

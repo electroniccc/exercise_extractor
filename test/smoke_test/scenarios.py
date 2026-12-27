@@ -964,6 +964,23 @@ def test_textbook_implicit_same_page_subsections() -> None:
         )
 
 
+def test_textbook_right_paren_subquestions() -> None:
+    from exercise_extractor.parse_md_exercises import split_exercises
+
+    exercises = split_exercises(load_scenario("textbook_right_paren_subquestions.txt"))
+    numbers = [item["number"] for item in exercises]
+    check("小问超过大题号后仍归入题干，后续大题照常切分",
+          numbers == ["1", "2", "3", "4", "5", "1", "2", "3", "1", "2", "3"], str(numbers))
+    third = next(item for item in exercises if item["number"] == "3")
+    check("全半角小问跨公式和页码保持归属",
+          "4）第四种" in third["content"] and "6) 第六种" in third["content"]
+          and third["pages"] == [5, 6])
+    fourth = next((item for item in exercises if item["number"] == "4"), {})
+    check("真正的第 4 题及其重新开始的小问独立保留",
+          fourth.get("content", "").startswith("证明下面的结论。")
+          and "2) 说明理由。" in fourth["content"])
+
+
 def test_figure_group() -> None:
     """配图按图注归组（含 (a)(b) 子标签）。"""
     from exercise_extractor.extraction import extract_figures
@@ -995,6 +1012,7 @@ SCENARIO_TESTS = {
     "textbook_fake_cache_page1.txt": test_textbook_fake_cache,
     "textbook_decimal_display_formula.txt": test_textbook_decimal_display_formula,
     "textbook_chapter_prefixed_numbers.txt": test_textbook_chapter_prefixed_numbers,
+    "textbook_right_paren_subquestions.txt": test_textbook_right_paren_subquestions,
     "textbook_implicit_review_split.txt": test_textbook_implicit_review_split,
     "textbook_implicit_same_page_subsections.txt": test_textbook_implicit_same_page_subsections,
     "exercise_book_prefix.txt": test_exercise_book_prefix,
