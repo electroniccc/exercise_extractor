@@ -169,9 +169,6 @@ python -m test.smoke_test
 
 可通过 `SMOKE_TEST_FULL_PIPELINE_PDF` 和 `SMOKE_TEST_FULL_PIPELINE_DOC_TYPE` 启用使用已有完整缓存的管线测试。
 
-## 许可证
-
-本项目采用 [Apache License 2.0](LICENSE)。
 
 ### Scanned textbooks with section-symbol headings
 
@@ -241,3 +238,8 @@ python -m exercise_extractor.web_app
 不设置 OCR 地址和模型名时沿用公共 API 默认值。教材 PDF 的目录识别仍需
 配置目录模型服务。旧版 `/api/export-markdown` 接口继续提供，但带图 Markdown
 仍要求图片已有公开可访问的 OSS URL。
+
+
+## 许可证
+
+本项目采用 [Apache License 2.0](LICENSE)。
