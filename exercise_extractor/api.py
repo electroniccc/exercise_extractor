@@ -94,12 +94,15 @@ def _prepare_source(
     return cached_pdf, "image", ""
 
 
-def reparse_exercises(section: dict, markdown: str | None = None) -> dict:
+def reparse_exercises(
+    section: dict, markdown: str | None = None, *, doc_type: str | None = None
+) -> dict:
     """按 Markdown 重新拆分题目并返回完整固定 section JSON。
 
     该接口供调用方在人工编辑或 LLM 审校修复题号后重新建立 exercises。
     ``markdown`` 为空时使用 ``section.content.original``；题号支持普通、
     斜体和粗体 Markdown 标记（如 ``*1.*``、``**1.**``）。
+    传入 ``doc_type`` 时使用对应文档的切分方式，只按原显示题号继承定位信息。
     """
     if not isinstance(section, dict):
         raise TypeError("section 必须是 JSON object")
@@ -110,10 +113,22 @@ def reparse_exercises(section: dict, markdown: str | None = None) -> dict:
     text = markdown if markdown is not None else content.get("original")
     if not isinstance(text, str):
         raise TypeError("section.content.original 必须是字符串")
-    parsed = [
-        item for item in split_exercises(text, check_section_end=False)
-        if item.get("number") != "__preamble__"
-    ]
+    if doc_type not in (None, "textbook", "exercise_book", "exampaper"):
+        raise ValueError("doc_type 必须是 textbook、exercise_book 或 exampaper")
+    original_items = result.get("exercises") or []
+    if doc_type is not None and result.get("is_answers"):
+        result["answer_sections"] = answers.split_answer_sections(text)
+        result["content"] = {**content, "original": text, "basic_review": None, "tool_review": None}
+        return result
+
+    if doc_type == "exampaper":
+        parsed = _reparse_exam_section(result, text, original_items)
+    else:
+        source = _normalize_exercise_prefixes(text) if doc_type == "exercise_book" else text
+        parsed = [
+            item for item in split_exercises(source, check_section_end=False)
+            if item.get("number") != "__preamble__"
+        ]
     exercises = []
     for item in parsed:
         exercises.append({
@@ -129,37 +144,23 @@ def reparse_exercises(section: dict, markdown: str | None = None) -> dict:
             "pages": list(item.get("pages") or []),
             "bbox": list(item.get("bbox") or []),
         })
-    original_items = result.get("exercises")
     if isinstance(original_items, list):
-        unused_originals = set(range(len(original_items)))
+        original_numbers = {
+            index: _reparse_number_keys(item, displayed_only=doc_type is not None)
+            for index, item in enumerate(original_items)
+            if isinstance(item, dict)
+        }
         for index, exercise in enumerate(exercises):
-            exercise_numbers = {
-                str(value)
-                for value in (exercise.get("number"), exercise.get("original_number"))
-                if value is not None
-            }
+            exercise_numbers = _reparse_number_keys(exercise, displayed_only=doc_type is not None)
             match_index = next(
-                (
-                    original_index
-                    for original_index in sorted(unused_originals)
-                    if isinstance(original_items[original_index], dict)
-                    and exercise_numbers
-                    & {
-                        str(value)
-                        for value in (
-                            original_items[original_index].get("number"),
-                            original_items[original_index].get("original_number"),
-                        )
-                        if value is not None
-                    }
-                ),
+                (original_index for original_index, numbers in original_numbers.items() if exercise_numbers & numbers),
                 None,
             )
-            if match_index is None and index in unused_originals:
+            if doc_type is None and match_index is None and index in original_numbers:
                 match_index = index
             if match_index is None:
                 continue
-            unused_originals.remove(match_index)
+            del original_numbers[match_index]
             original_item = original_items[match_index]
             for field in (
                 "pages",
@@ -174,7 +175,40 @@ def reparse_exercises(section: dict, markdown: str | None = None) -> dict:
     result["exercises"] = exercises
     result["exercise_count"] = len(exercises)
     result["content"] = {**content, "original": text}
+    if doc_type is not None:
+        if doc_type != "exampaper":
+            _renumber_markdown_exercises(exercises)
+        result["content"].update(basic_review=None, tool_review=None)
+        result["review_warnings"] = []
+        if "answer_match" in result:
+            result["answer_match"] = {
+                "matched": False, "count_match": False, "source_path": None, "matched_count": None,
+            }
     return result
+
+
+def _reparse_number_keys(item: dict, *, displayed_only: bool) -> set[str]:
+    number, original = item.get("number"), item.get("original_number")
+    values = (original or number,) if displayed_only else (number, original)
+    return {str(value) for value in values if value is not None}
+
+
+def _reparse_exam_section(section: dict, text: str, original_items: list[dict]) -> list[dict]:
+    title = str(section.get("title") or "")
+    first = original_items[0] if original_items else {}
+    question_type = first.get("question_type") or "short_answer"
+    if question_type == "proof" and "证明题" not in title:
+        question_type = "short_answer"
+    plain_text = re.sub(r"(?m)^( ? ? ?)\*{1,2}(\d+(?:\.\d+)*[.．、)）])\*{1,2}(?=\s|$)", r"\1\2", text)
+    parsed = exampaper.analyze_type_section({
+        "title": title,
+        "section_key": first.get("section_key") or title,
+        "question_type": question_type,
+        "english_paper": bool(re.match(r"(?i)^(?:Section\s+\w|Questions$)", title)),
+        "lines": plain_text.splitlines(),
+    })
+    exampaper.split_inline_answers(parsed)
+    return parsed
 
 
 def _renumber_markdown_exercises(exercises: list[dict]) -> None:

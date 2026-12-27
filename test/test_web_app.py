@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -187,3 +188,64 @@ class TestWebApp(unittest.TestCase):
             response = client.post('/api/export-markdown', files={'files': ('source.pdf', b'pdf', 'application/pdf')})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertIn('*1.* Question', response.text)
+
+    def test_save_correction_reparses_sections_and_regenerates_portable_zip(self):
+        scenario = Path(__file__).with_name('test_scenarios') / 'web_manual_correction.txt'
+        client = TestClient(app)
+        for doc_type in ('textbook', 'exercise_book', 'exampaper'):
+            for use_oss in (False, True):
+                with self.subTest(doc_type=doc_type, use_oss=use_oss), tempfile.TemporaryDirectory() as directory:
+                    cache_root, image = self._ready_cache(Path(directory) / 'cache' / 'markdown')
+                    first = self._section(str(image))[0]
+                    first['title'] = '一、选择题' if doc_type == 'exampaper' else '习题一'
+                    first['content']['original'] = first['content']['original'].replace('*1.*', '*10.*') + '\n\n*12.* 后一题'
+                    first['exercises'][0].update(original_number='10', pages=[3], question_type='single_choice')
+                    bbox = [{'page': 5, 'bbox': [1, 2, 3, 4]}]
+                    first['exercises'].append({'number': '2', 'original_number': '12', 'pages': [5], 'bbox': bbox, 'content': '后一题', 'question_type': 'single_choice'})
+                    untouched = self._section()[0]
+                    env = {'EXERCISE_EXTRACTOR_WEB_RESULTS_DIR': str(Path(directory) / 'results')}
+                    with patch.dict(os.environ, env), patch('exercise_extractor.web_app._oss_available', return_value=True), patch(
+                            'exercise_extractor.web_app._run_extraction', return_value=([first, untouched], cache_root)), patch(
+                            'exercise_extractor.web_app._upload_oss', side_effect=lambda images, *args: {
+                                name: f'https://images.example/{name}' for name in images.values()
+                            }) as upload:
+                        response = client.post('/api/extract', data={'doc_type': doc_type, 'use_oss': str(use_oss)}, files={'files': ('source.pdf', b'pdf', 'application/pdf')})
+                        self.assertEqual(response.status_code, 200, response.text)
+                        initial = response.json()
+                        result_url = initial['image_base_url'].rstrip('/')
+                        img = initial['sections'][0]['content']['original'].split('src="', 1)[1].split('"', 1)[0]
+                        markdown = scenario.read_text(encoding='utf-8').replace('{{image}}', img)
+                        edited = {'revision': initial['revision'], 'sections': [{'index': 0, 'markdown': markdown}]}
+                        saved = client.put(result_url, json=edited)
+                        self.assertEqual(saved.status_code, 200, saved.text)
+                        result = saved.json()
+                        self.assertEqual(result, client.get(result_url).json())
+                        self.assertNotEqual(initial['revision'], result['revision'])
+                        self.assertEqual(result['sections'][1], initial['sections'][1])
+                        self.assertEqual(result['sections'][0]['content']['original'], markdown)
+                        questions = result['sections'][0]['exercises']
+                        self.assertEqual([q['original_number'] or q['number'] for q in questions], ['10', '11', '12'])
+                        self.assertIn('$x^2=4$', questions[0]['content'])
+                        self.assertEqual(questions[1]['solution_steps'], '两边同时除以二。')
+                        self.assertEqual(questions[1]['answer'], 'B。')
+                        self.assertEqual(questions[1]['bbox'], [])
+                        self.assertEqual(questions[2]['pages'], [5])
+                        self.assertEqual(questions[2]['bbox'], bbox)
+                        if doc_type == 'exampaper':
+                            self.assertEqual(questions[1]['question_type'], 'single_choice')
+                        self.assertEqual(upload.call_count, int(use_oss))
+
+                        archive_data = client.get(result['download_url']).content
+                        with zipfile.ZipFile(BytesIO(archive_data)) as archive:
+                            portable_image = next(name for name in archive.namelist() if name.endswith('.png'))
+                            self.assertEqual(archive.read(portable_image), b'png-data')
+                            self.assertIn(markdown.replace(img, portable_image).strip(), archive.read('collection.md').decode())
+                            self.assertEqual(json.loads(archive.read('collection.json'))[0]['exercises'][1]['answer'], 'B。')
+
+                        self.assertEqual(client.put(result_url, json=edited).status_code, 409)
+                        invalid = {'revision': result['revision'], 'sections': [
+                            {'index': 0, 'markdown': markdown},
+                            {'index': 1, 'markdown': '*1.* ![不存在的图片](images/page_1/missing.png)'},
+                        ]}
+                        self.assertEqual(client.put(result_url, json=invalid).status_code, 422)
+                        self.assertEqual(client.get(result['download_url']).content, archive_data)

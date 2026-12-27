@@ -93,6 +93,9 @@ schema 的 Python `dict`/`list`（两个提取接口均为逐节 yield 的 dict�
 公共 section JSON 不含 `children`、`exercise_content` 等内部字段；新增字段必须
 同步更新公共 schema 与测试，不能把内部临时字段直接泄漏给调用方。
 
+`reparse_exercises(section, markdown, doc_type=...)` 根据人工校对后的 Markdown 重建单个公共章节。
+传入原文档类型时，试卷使用题型小节规则，课本和习题集使用节内题号规则，已知题目的定位信息按原显示题号继承。传入的 Markdown 作为该节的新 `content.original`。
+
 ### 公共 JSON LLM 审校接口
 
 ```python

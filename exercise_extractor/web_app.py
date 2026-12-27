@@ -12,15 +12,18 @@ import tempfile
 import uuid
 import zipfile
 from pathlib import Path, PurePosixPath
-from typing import Annotated, Any
+from typing import Annotated, Any, Callable
 from urllib.parse import unquote, urlsplit
 
 from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
+from filelock import FileLock, Timeout
+from pydantic import BaseModel, StrictInt, StrictStr
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
-from .api import _prepare_source, extract_exercise
+from .api import _prepare_source, extract_exercise, reparse_exercises
 from .ocr_cache import page_cache_is_ready
 from .utils import compute_file_hash
 from .web_settings import (
@@ -31,7 +34,7 @@ from .web_settings import (
     valid_http_url,
     valid_oss_endpoint,
 )
-from .web_export import build_collection_markdown, match_collection_answers
+from .web_export import _validate_durable_images, build_collection_markdown, match_collection_answers
 
 app = FastAPI(title="Exercise Extractor", docs_url=None, redoc_url=None)
 _DIST_ASSETS = Path(__file__).with_name("web") / "dist" / "assets"
@@ -40,8 +43,19 @@ if _DIST_ASSETS.is_dir():
 _ALLOWED_IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 _MAX_FILES = 20
 _MAX_TOTAL_BYTES = 256 * 1024 * 1024
-_IMG_TAG_RE = re.compile(r'<img\s+[^>]*?src="([^"]+)"[^>]*>', re.I)
-_MD_IMAGE_RE = re.compile(r'(!\[[^]]*\]\()([^\s)]+)(\))')
+_MAX_EDIT_BYTES = 16 * 1024 * 1024
+_IMG_TAG_RE = re.compile(r'''(<img\b[^>]*?\s+src\s*=\s*)(["'])(.*?)\2''', re.I)
+_MD_IMAGE_RE = re.compile(r'(!\[[^]\r\n]*\]\()(<?)([^\s)>]+)(>?)(?=\s|\))')
+
+
+class SectionEdit(BaseModel):
+    index: StrictInt
+    markdown: StrictStr
+
+
+class ResultEdits(BaseModel):
+    revision: StrictStr
+    sections: list[SectionEdit]
 
 
 def _oss_options(settings: dict[str, Any] | None = None) -> dict[str, object]:
@@ -182,20 +196,7 @@ def _prepare_images(sections: list[dict[str, Any]], cache_root: Path, result_dir
         copied[src] = relative
         return relative
 
-    def visit(value: Any) -> None:
-        if isinstance(value, dict):
-            for key, item in list(value.items()):
-                if isinstance(item, str):
-                    item = _IMG_TAG_RE.sub(lambda m: f'<img src="{rewrite(m.group(1))}" />' if rewrite(m.group(1)) else "", item)
-                    item = _MD_IMAGE_RE.sub(lambda m: f"{m.group(1)}{rewrite(m.group(2))}{m.group(3)}" if rewrite(m.group(2)) else "", item)
-                    value[key] = item
-                else:
-                    visit(item)
-        elif isinstance(value, list):
-            for item in value:
-                visit(item)
-
-    visit(sections)
+    _visit_image_refs(sections, rewrite)
     return copied
 
 
@@ -224,20 +225,55 @@ def _upload_oss(images: dict[str, str], result_dir: Path, run_id: str, settings:
     return urls
 
 
-def _replace_refs(value: Any, url_map: dict[str, str], base: str) -> None:
+def _rewrite_image_refs(text: str, rewrite: Callable[[str], str]) -> str:
+    text = _IMG_TAG_RE.sub(lambda m: f"{m[1]}{m[2]}{rewrite(m[3])}{m[2]}", text)
+    return _MD_IMAGE_RE.sub(lambda m: f"{m[1]}{m[2]}{rewrite(m[3])}{m[4]}", text)
+
+
+def _visit_image_refs(value: Any, rewrite: Callable[[str], str]) -> None:
     if isinstance(value, dict):
-        for key, item in list(value.items()):
+        for key, item in value.items():
             if isinstance(item, str):
-                def target(src: str) -> str:
-                    return url_map.get(src, f"{base}{src}") if src.startswith("images/") else src
-                item = _IMG_TAG_RE.sub(lambda m: f'<img src="{target(m.group(1))}" />', item)
-                item = _MD_IMAGE_RE.sub(lambda m: f"{m.group(1)}{target(m.group(2))}{m.group(3)}", item)
-                value[key] = item
+                value[key] = _rewrite_image_refs(item, rewrite)
             else:
-                _replace_refs(item, url_map, base)
+                _visit_image_refs(item, rewrite)
     elif isinstance(value, list):
         for item in value:
-            _replace_refs(item, url_map, base)
+            _visit_image_refs(item, rewrite)
+
+
+def _write_collection(archive: zipfile.ZipFile, sections: list[dict], document_name: str) -> bytes:
+    markdown = build_collection_markdown(sections, document_name, match_answers_enabled=False)
+    section_data = (json.dumps(sections, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    archive.writestr("collection.md", markdown)
+    archive.writestr("collection.json", section_data)
+    return section_data
+
+
+def _result_payload(run_id: str, section_data: bytes, metadata: dict) -> dict[str, Any]:
+    base = f"/api/results/{run_id}/"
+    sections = json.loads(section_data)
+    urls = metadata.get("image_urls", {})
+    _visit_image_refs(sections, lambda src: urls.get(src, base + src) if src.startswith("images/") else src)
+    return {
+        "sections": sections,
+        "revision": hashlib.sha256(section_data).hexdigest(),
+        "image_base_url": base,
+        "download_url": base + "download",
+        "storage": "oss" if metadata.get("use_oss") else "local",
+    }
+
+
+def _collection_path(run_id: str) -> Path:
+    path = _results_root() / run_id / "collection.zip"
+    if not re.fullmatch(r"[0-9a-f]{32}", run_id) or not path.is_file():
+        raise HTTPException(status_code=404, detail="Result not found.")
+    return path
+
+
+def _collection_metadata(path: Path) -> dict:
+    sidecar = path.with_name("metadata.json")
+    return json.loads(sidecar.read_text(encoding="utf-8")) if sidecar.is_file() else {}
 
 
 @app.get("/")
@@ -353,24 +389,18 @@ async def extract(
         result_dir.mkdir(parents=True, exist_ok=False)
         local_sections = match_collection_answers(copy.deepcopy(sections))
         copied = _prepare_images(local_sections, cache_root, result_dir)
-        markdown = build_collection_markdown(local_sections, document_name, match_answers_enabled=False)
-        (result_dir / "collection.md").write_text(markdown, encoding="utf-8")
-        archive_path = result_dir / "collection.zip"
-        with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            archive.write(result_dir / "collection.md", "collection.md")
-            archive.writestr("collection.json", json.dumps(local_sections, ensure_ascii=False, indent=2) + "\n")
+        with zipfile.ZipFile(result_dir / "collection.zip", "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            section_data = _write_collection(archive, local_sections, document_name)
             archive.writestr("images/", "")
             for relative in sorted(set(copied.values())):
                 archive.write(result_dir / relative, relative)
-        storage = "local"
-        response_sections = copy.deepcopy(local_sections)
         url_map: dict[str, str] = {}
         if use_oss:
             url_map = await run_in_threadpool(
                 _upload_oss, copied, result_dir, run_id, settings
             )
-            storage = "oss"
-        _replace_refs(response_sections, url_map, f"/api/results/{run_id}/")
+        metadata = {"doc_type": doc_type, "document_name": document_name, "use_oss": use_oss, "image_urls": url_map}
+        (result_dir / "metadata.json").write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
     except HTTPException:
         shutil.rmtree(result_dir, ignore_errors=True)
         raise
@@ -381,22 +411,86 @@ async def extract(
         shutil.rmtree(result_dir, ignore_errors=True)
         raise HTTPException(status_code=502, detail="Document extraction failed.") from exc
 
-    return {
-        "sections": response_sections,
-        "image_base_url": f"/api/results/{run_id}/",
-        "download_url": f"/api/results/{run_id}/download",
-        "storage": storage,
-    }
+    return _result_payload(run_id, section_data, metadata)
+
+
+@app.get("/api/results/{run_id}")
+def read_result(run_id: str) -> Response:
+    path = _collection_path(run_id)
+    with zipfile.ZipFile(path) as archive:
+        section_data = archive.read("collection.json")
+    return JSONResponse(_result_payload(run_id, section_data, _collection_metadata(path)), headers={"Cache-Control": "no-store"})
+
+
+@app.put("/api/results/{run_id}")
+def save_result(run_id: str, edits: ResultEdits) -> dict[str, Any]:
+    path = _collection_path(run_id)
+    if not edits.sections or sum(len(edit.markdown.encode("utf-8")) for edit in edits.sections) > _MAX_EDIT_BYTES:
+        raise HTTPException(status_code=422, detail="请提交至少一个章节，Markdown 合计不能超过 16 MiB。")
+
+    metadata = _collection_metadata(path)
+    base = f"/api/results/{run_id}/"
+    relative_urls = {url: relative for relative, url in metadata.get("image_urls", {}).items()}
+    try:
+        with FileLock(str(path.with_suffix(".lock")), timeout=10), tempfile.TemporaryDirectory(dir=path.parent) as staged:
+            with zipfile.ZipFile(path) as previous:
+                section_data = previous.read("collection.json")
+                if hashlib.sha256(section_data).hexdigest() != edits.revision:
+                    raise HTTPException(status_code=409, detail="提取结果已被其他操作更新，当前草稿尚未保存。")
+                sections = json.loads(section_data)
+                if (len({edit.index for edit in edits.sections}) != len(edits.sections)
+                        or any(not 0 <= edit.index < len(sections) for edit in edits.sections)):
+                    raise HTTPException(status_code=422, detail="提交的章节索引无效或重复。")
+
+                images = {info.filename: info for info in previous.infolist() if info.filename.startswith("images/")}
+
+                def portable_image(src: str) -> str:
+                    relative = relative_urls.get(src, src.removeprefix(base)).removeprefix("./")
+                    if relative.startswith("images/") and (relative not in images or images[relative].is_dir()):
+                        raise ValueError("Unknown collection image")
+                    _validate_durable_images(f"![]({relative})")
+                    return relative
+
+                for edit in edits.sections:
+                    markdown = _rewrite_image_refs(edit.markdown, portable_image)
+                    section = sections[edit.index]
+                    doc_type = metadata.get("doc_type", "textbook")
+                    updated = reparse_exercises(section, markdown, doc_type=doc_type)
+                    if not updated.get("answer_sections" if section.get("is_answers") else "exercises"):
+                        raise HTTPException(status_code=422, detail=f"第 {edit.index + 1} 节没有可识别的题号或答案。")
+                    sections[edit.index] = updated
+
+                document_name = metadata.get("document_name")
+                if not document_name:
+                    document_name = previous.read("collection.md").decode("utf-8").partition("\n")[0].removeprefix("# ")
+                temporary_path = Path(staged) / path.name
+                with zipfile.ZipFile(temporary_path, "w", compression=zipfile.ZIP_DEFLATED) as updated_archive:
+                    section_data = _write_collection(updated_archive, sections, document_name)
+                    for info in images.values():
+                        with previous.open(info) as source, updated_archive.open(copy.copy(info), "w") as target:
+                            shutil.copyfileobj(source, target)
+            os.replace(temporary_path, path)
+    except Timeout as exc:
+        raise HTTPException(status_code=409, detail="另一项校对正在保存，请稍后重试。") from exc
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="无法保存本次校对，请检查 Markdown 和图片地址。") from exc
+    return _result_payload(run_id, section_data, metadata)
 
 
 @app.get("/api/results/{run_id}/download")
-async def download_result(run_id: str) -> FileResponse:
-    if not re.fullmatch(r"[0-9a-f]{32}", run_id):
-        raise HTTPException(status_code=404, detail="Result not found.")
-    path = _results_root() / run_id / "collection.zip"
-    if not path.is_file():
-        raise HTTPException(status_code=404, detail="Result not found.")
-    return FileResponse(path, media_type="application/zip", filename="exercise-collection.zip")
+def download_result(run_id: str) -> StreamingResponse:
+    # Pin a single archive generation even when a save replaces the path.
+    stream = _collection_path(run_id).open("rb")
+    return StreamingResponse(
+        iter(lambda: stream.read(1024 * 1024), b""),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": 'attachment; filename="exercise-collection.zip"',
+            "Content-Length": str(os.fstat(stream.fileno()).st_size),
+            "Cache-Control": "no-store",
+        },
+        background=BackgroundTask(stream.close),
+    )
 
 
 @app.get("/api/results/{run_id}/{asset_path:path}")
@@ -423,7 +517,6 @@ async def export_markdown(
     """Compatibility endpoint retained for clients of the original Markdown API."""
     result = await extract(files, doc_type, _oss_available())
     result_dir = _results_root() / Path(result["download_url"]).parts[-2]
-    from .web_export import _validate_durable_images
     try:
         markdown = build_collection_markdown(
             result["sections"], Path(files[0].filename or "collection").stem,

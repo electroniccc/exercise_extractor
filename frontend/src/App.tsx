@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Popover, Tooltip } from "antd";
-import { DownloadOutlined, SettingOutlined } from "@ant-design/icons";
+import { DownloadOutlined, SaveOutlined, SettingOutlined } from "@ant-design/icons";
 import { CodeXml, Eye, Rows2 } from "lucide-react";
 import MarkdownEditor from "./components/MarkdownEditor";
 import MarkdownViewer from "./components/MarkdownViewer";
@@ -33,6 +33,7 @@ type Section = {
 };
 type ExtractionResult = {
   sections: Section[];
+  revision: string;
   image_base_url: string;
   download_url: string;
   storage: "local" | "oss";
@@ -98,6 +99,9 @@ export default function App() {
   const [jumpToPage, setJumpToPage] = useState<number | null>(null);
   const [resultView, setResultView] = useState<ResultView>("reading");
   const [sourceDrafts, setSourceDrafts] = useState<Record<number, string>>({});
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const saveRequestRef = useRef<AbortController | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [ocrStatus, setOcrStatus] =
     useState<OcrStatusResponse>(initialOcrStatus);
@@ -245,6 +249,10 @@ export default function App() {
   const markdown = sectionIndex === undefined
     ? originalMarkdown
     : sourceDrafts[sectionIndex] ?? originalMarkdown;
+  const hasDrafts = Object.keys(sourceDrafts).length > 0;
+  const saveTooltip = saving ? "正在保存校对…"
+    : hasDrafts ? "保存校对并更新题目和下载文件"
+      : saved ? "校对已保存" : "暂无需要保存的修改";
   const onlineCount = ocrServices.filter(({ key }) => ocrStatus[key].state === "online").length;
   const ocrState = onlineCount === ocrServices.length ? "online" : onlineCount ? "partial" : "offline";
   const ocrSummary = ocrState === "online" ? "全部可用" : ocrState === "partial" ? "部分可用" : "均不可用";
@@ -295,6 +303,7 @@ export default function App() {
     setResult(null);
     setResultView("reading");
     setSourceDrafts({});
+    setSaved(false);
     const body = new FormData();
     files.forEach((file) => body.append("files", file));
     body.append("doc_type", docType);
@@ -318,6 +327,45 @@ export default function App() {
       setError(reason instanceof Error ? reason.message : "提取失败，请重试。");
     } finally {
       setUploading(false);
+    }
+  };
+
+  const saveDrafts = async () => {
+    if (!result || !hasDrafts || saveRequestRef.current) return;
+
+    const edits = sections.flatMap((section, index) => {
+      const draft = sourceDrafts[section.index];
+      return draft === undefined ? [] : [{ index, markdown: draft }];
+    });
+    const controller = new AbortController();
+    saveRequestRef.current = controller;
+    setSaving(true);
+    setError("");
+    try {
+      const response = await fetch(result.image_base_url.replace(/\/$/, ""), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ revision: result.revision, sections: edits }),
+        signal: controller.signal,
+      });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok || !Array.isArray(payload?.sections) || typeof payload.revision !== "string") {
+        throw new Error(typeof payload?.detail === "string" ? payload.detail : `保存失败（${response.status}）`);
+      }
+      if (saveRequestRef.current === controller) {
+        setResult(payload as ExtractionResult);
+        setSourceDrafts({});
+        setSaved(true);
+      }
+    } catch (reason) {
+      if (saveRequestRef.current === controller) {
+        setError(reason instanceof Error ? reason.message : "保存失败，请重试。");
+      }
+    } finally {
+      if (saveRequestRef.current === controller) {
+        saveRequestRef.current = null;
+        setSaving(false);
+      }
     }
   };
 
@@ -358,6 +406,10 @@ export default function App() {
     setResizing(false);
   };
   const resetUpload = () => {
+    saveRequestRef.current?.abort();
+    saveRequestRef.current = null;
+    setSaving(false);
+    setSaved(false);
     setResult(null);
     setSourceDrafts({});
     setSelectedIndex(null);
@@ -457,18 +509,32 @@ export default function App() {
                         </Tooltip>
                       ))}
                     </div>
+                    <Tooltip title={saveTooltip} trigger={["hover", "focus"]}>
+                      <span>
+                        <Button
+                          size="small"
+                          aria-label="保存校对"
+                          disabled={!hasDrafts}
+                          loading={saving}
+                          icon={<SaveOutlined />}
+                          onClick={() => void saveDrafts()}
+                        />
+                      </span>
+                    </Tooltip>
                     <Tooltip
-                      title={`下载 ZIP · 图片存储：${result.storage === "oss" ? "OSS" : "本地"}`}
+                      title={hasDrafts ? "保存校对后下载 ZIP" : `下载 ZIP · 图片存储：${result.storage === "oss" ? "OSS" : "本地"}`}
                       trigger={["hover", "focus"]}
                     >
-                      <Button
-                        className="result-download"
-                        size="small"
-                        href={result.download_url}
-                        download
-                        aria-label="下载 ZIP"
-                        icon={<DownloadOutlined />}
-                      />
+                      <span className="result-download">
+                        <Button
+                          size="small"
+                          href={hasDrafts ? undefined : result.download_url}
+                          disabled={hasDrafts}
+                          download
+                          aria-label="下载 ZIP"
+                          icon={<DownloadOutlined />}
+                        />
+                      </span>
                     </Tooltip>
                   </div>
                 )}
@@ -501,10 +567,15 @@ export default function App() {
                     <MarkdownEditor
                       key={`editor:${sectionIndex}`}
                       value={markdown}
-                      disabled={sectionIndex === undefined}
+                      disabled={sectionIndex === undefined || saving}
                       onChange={(value) => {
                         if (sectionIndex === undefined) return;
-                        setSourceDrafts((drafts) => ({ ...drafts, [sectionIndex]: value }));
+                        setSourceDrafts((drafts) => {
+                          const next = { ...drafts };
+                          if (value === originalMarkdown) delete next[sectionIndex];
+                          else next[sectionIndex] = value;
+                          return next;
+                        });
                       }}
                     />
                   )}

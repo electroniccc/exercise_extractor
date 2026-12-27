@@ -972,6 +972,23 @@ def test_figure_group() -> None:
     check("配图归组含子标签", len(figures.get("图1-1", [])) == 4)
 
 
+def test_web_manual_correction() -> None:
+    from exercise_extractor import reparse_exercises
+
+    markdown = load_scenario("web_manual_correction.txt").replace("{{image}}", "images/figure.png")
+    section = {"title": "习题", "exercises": [
+        {"number": "1", "original_number": "10", "pages": [3]},
+        {"number": "2", "original_number": "12", "pages": [5]},
+    ]}
+    exercises = reparse_exercises(section, markdown, doc_type="textbook")["exercises"]
+    check("人工补题后按原题号恢复定位", [
+        (item["original_number"], item["pages"]) for item in exercises
+    ] == [("10", [3]), ("11", []), ("12", [5])])
+    check("人工补写的标记重新拆分解答和答案", len(exercises) == 3 and (
+        exercises[1]["solution_steps"], exercises[1]["answer"]
+    ) == ("两边同时除以二。", "B。"))
+
+
 # 场景文件 → 测试函数注册表
 SCENARIO_TESTS = {
     "textbook_english_exercise_heading_page_break.txt": test_textbook_english_exercise_heading_page_break,
@@ -1008,6 +1025,7 @@ SCENARIO_TESTS = {
     "exampaper_english_ocr_gap.txt": test_exampaper_english_ocr_gap,
     "exampaper_english_ocr_multi_gap.txt": test_exampaper_english_ocr_multi_gap,
     "html_figure_group.txt": test_figure_group,
+    "web_manual_correction.txt": test_web_manual_correction,
 }
 
 # 多页场景的附属文件：由主场景测试函数自行加载，不单独分发
