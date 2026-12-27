@@ -52,6 +52,9 @@ OSS/MinIO：`--oss-endpoint`、`--oss-access-key`、`--oss-secret-key`、
 目录见[主 README 的独立 Web UI 说明](../README.md#独立-web-ui)。
 
 阅读视图会把 OCR 生成的单图居中 `<div>` 转为独立的 Markdown 图片段落，由预览样式居中显示。转换仅用于阅读视图。
+右侧工具栏可切换阅读、源码和上下分栏视图。编辑器按源码换行显示行号，自动折行沿用同一个行号。上下分栏在上方编辑 Markdown，下方实时预览，两侧按滚动进度双向联动。草稿按节保存在当前页面，下载 ZIP 使用提取时生成的文件。
+同一章节切换视图时保留阅读位置。进入上下分栏时，编辑器跟随预览的当前滚动进度。
+左侧工具栏汇总 OCR 服务状态，全部可用显示绿色，部分可用显示黄色，均不可用显示红色。悬停可查看各项服务详情。
 
 `GET /api/config` 返回 `{ "oss_available": boolean }`。`POST /api/extract`
 使用 multipart 字段 `files`（可重复）、`doc_type` 和 `use_oss`，返回公共

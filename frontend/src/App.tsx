@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Button, Tooltip } from "antd";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Alert, Button, Popover, Tooltip } from "antd";
 import { DownloadOutlined, SettingOutlined } from "@ant-design/icons";
+import { CodeXml, Eye, Rows2 } from "lucide-react";
+import MarkdownEditor from "./components/MarkdownEditor";
 import MarkdownViewer from "./components/MarkdownViewer";
 import SectionBar from "./components/SectionBar";
 import ServiceSettingsModal from "./components/ServiceSettingsModal";
@@ -38,6 +40,12 @@ type ExtractionResult = {
 type ServiceState = "online" | "offline" | "unconfigured" | "unknown";
 type OcrStatus = { state: ServiceState; detail: string };
 type OcrStatusResponse = { toc: OcrStatus; page: OcrStatus };
+const resultViews = [
+  { mode: "reading", label: "阅读", Icon: Eye },
+  { mode: "source", label: "编辑源码", Icon: CodeXml },
+  { mode: "split", label: "上下分栏", Icon: Rows2 },
+] as const;
+type ResultView = (typeof resultViews)[number]["mode"];
 
 const initialOcrStatus: OcrStatusResponse = {
   toc: { state: "unknown", detail: "尚未探测服务状态" },
@@ -49,6 +57,10 @@ const serviceLabel: Record<ServiceState, string> = {
   unconfigured: "未配置",
   unknown: "未知",
 };
+const ocrServices = [
+  { key: "toc", name: "目录 OCR" },
+  { key: "page", name: "正文 OCR" },
+] as const;
 
 function firstPage(section: Section | undefined): number | null {
   const exercise = section?.exercises?.find(
@@ -71,13 +83,21 @@ function markdownFor(section: Section | undefined): string {
     .join("\n\n");
 }
 
+function matchingScrollTop(source: HTMLElement, target: HTMLElement): number {
+  const sourceRange = source.scrollHeight - source.clientHeight;
+  if (sourceRange <= 0) return 0;
+  const progress = Math.max(0, Math.min(1, source.scrollTop / sourceRange));
+  return progress * (target.scrollHeight - target.clientHeight);
+}
+
 export default function App() {
   const [uploading, setUploading] = useState(false);
   const [ossAvailable, setOssAvailable] = useState(false);
   const [result, setResult] = useState<ExtractionResult | null>(null);
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   const [jumpToPage, setJumpToPage] = useState<number | null>(null);
-  const [showSource, setShowSource] = useState(false);
+  const [resultView, setResultView] = useState<ResultView>("reading");
+  const [sourceDrafts, setSourceDrafts] = useState<Record<number, string>>({});
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [ocrStatus, setOcrStatus] =
     useState<OcrStatusResponse>(initialOcrStatus);
@@ -88,6 +108,9 @@ export default function App() {
   const [resizing, setResizing] = useState(false);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const leftPaneRef = useRef<HTMLElement>(null);
+  const resultViewRef = useRef<HTMLDivElement>(null);
+  const pendingPreviewScrollTop = useRef<number | null>(null);
+  const syncedScrollPositions = useRef(new WeakMap<HTMLElement, number>());
   const resizeState = useRef<{
     pointerId: number;
     startX: number;
@@ -96,6 +119,28 @@ export default function App() {
   const [extractButtonHost, setExtractButtonHost] =
     useState<HTMLDivElement | null>(null);
   const statusPromiseRef = useRef<Promise<void> | null>(null);
+
+  const setSyncedScrollTop = useCallback((target: HTMLElement, scrollTop: number) => {
+    const previousTop = target.scrollTop;
+    target.scrollTop = scrollTop;
+    if (target.scrollTop !== previousTop) {
+      syncedScrollPositions.current.set(target, target.scrollTop);
+    }
+  }, []);
+
+  useLayoutEffect(() => {
+    const scrollTop = pendingPreviewScrollTop.current;
+    pendingPreviewScrollTop.current = null;
+    const view = resultViewRef.current;
+    const preview = view?.querySelector<HTMLElement>(".markdown-viewer-content");
+    if (!preview || scrollTop === null) return;
+
+    setSyncedScrollTop(preview, scrollTop);
+    if (resultView === "split") {
+      const editor = view?.querySelector<HTMLElement>(".markdown-source-view");
+      if (editor) setSyncedScrollTop(editor, matchingScrollTop(preview, editor));
+    }
+  }, [resultView, setSyncedScrollTop]);
 
   const refreshOcrStatus = useCallback(() => {
     if (statusPromiseRef.current) return statusPromiseRef.current;
@@ -195,7 +240,50 @@ export default function App() {
   const currentSection = sections.find(
     (section) => section.index === selectedIndex,
   );
-  const markdown = markdownFor(currentSection);
+  const originalMarkdown = markdownFor(currentSection);
+  const sectionIndex = currentSection?.index;
+  const markdown = sectionIndex === undefined
+    ? originalMarkdown
+    : sourceDrafts[sectionIndex] ?? originalMarkdown;
+  const onlineCount = ocrServices.filter(({ key }) => ocrStatus[key].state === "online").length;
+  const ocrState = onlineCount === ocrServices.length ? "online" : onlineCount ? "partial" : "offline";
+  const ocrSummary = ocrState === "online" ? "全部可用" : ocrState === "partial" ? "部分可用" : "均不可用";
+
+  const ocrToolbarActions = (
+    <div className="ocr-status-group">
+      <Popover
+        title="OCR 服务状态"
+        placement="bottomRight"
+        trigger={["hover", "focus", "click"]}
+        content={
+          <div className="ocr-status-card">
+            {ocrServices.map(({ key, name }) => (
+              <div key={key}>
+                <strong>{name} · {serviceLabel[ocrStatus[key].state]}</strong>
+                <div>{ocrStatus[key].detail}</div>
+              </div>
+            ))}
+            <small>{probing ? "正在探测…" : `上次探测：${lastProbeAt || "等待探测"}`}</small>
+          </div>
+        }
+      >
+        <button className="ocr-status-item" type="button" aria-label={`OCR 服务状态：${ocrSummary}`}>
+          <span className={`ocr-status-dot ${ocrState}`} aria-hidden="true" />
+          OCR
+        </button>
+      </Popover>
+      <Tooltip title="OCR 与 OSS 设置">
+        <Button
+          className="settings-open-button"
+          size="small"
+          type="text"
+          aria-label="OCR 与 OSS 设置"
+          icon={<SettingOutlined />}
+          onClick={() => setSettingsOpen(true)}
+        />
+      </Tooltip>
+    </div>
+  );
 
   const handleUpload = async (
     files: File[],
@@ -205,7 +293,8 @@ export default function App() {
     setUploading(true);
     setError("");
     setResult(null);
-    setShowSource(false);
+    setResultView("reading");
+    setSourceDrafts({});
     const body = new FormData();
     files.forEach((file) => body.append("files", file));
     body.append("doc_type", docType);
@@ -270,9 +359,31 @@ export default function App() {
   };
   const resetUpload = () => {
     setResult(null);
+    setSourceDrafts({});
     setSelectedIndex(null);
     setJumpToPage(null);
     setError("");
+  };
+  const syncSplitScroll = (event: React.UIEvent<HTMLDivElement>) => {
+    const source = event.target;
+    if (!(source instanceof HTMLElement)) return;
+
+    // Programmatic scrolling also fires a scroll event. Ignore that echo only.
+    const previousSync = syncedScrollPositions.current.get(source);
+    syncedScrollPositions.current.delete(source);
+    if (previousSync === source.scrollTop) return;
+
+    const editor = event.currentTarget.querySelector<HTMLElement>(".markdown-source-view");
+    const preview = event.currentTarget.querySelector<HTMLElement>(".markdown-viewer-content");
+    const target = source === editor ? preview : source === preview ? editor : null;
+    if (!target || source.scrollHeight <= source.clientHeight) return;
+    setSyncedScrollTop(target, matchingScrollTop(source, target));
+  };
+  const changeResultView = (mode: ResultView) => {
+    if (mode === resultView) return;
+    const preview = resultViewRef.current?.querySelector<HTMLElement>(".markdown-viewer-content");
+    pendingPreviewScrollTop.current = preview?.scrollTop ?? null;
+    setResultView(mode);
   };
 
   return (
@@ -299,6 +410,7 @@ export default function App() {
               extracted={Boolean(result)}
               jumpToPage={jumpToPage}
               onReset={resetUpload}
+              toolbarActions={ocrToolbarActions}
             />
           </section>
           <div
@@ -332,61 +444,34 @@ export default function App() {
                       role="group"
                       aria-label="结果视图"
                     >
-                      <button
-                        type="button"
-                        className={!showSource ? "active" : ""}
-                        onClick={() => setShowSource(false)}
-                      >
-                        阅读
-                      </button>
-                      <button
-                        type="button"
-                        className={showSource ? "active" : ""}
-                        onClick={() => setShowSource(true)}
-                      >
-                        源码
-                      </button>
+                      {resultViews.map(({ mode, label, Icon }) => (
+                        <Tooltip key={mode} title={label} trigger={["hover", "focus"]}>
+                          <button
+                            type="button"
+                            aria-label={label}
+                            aria-pressed={resultView === mode}
+                            onClick={() => changeResultView(mode)}
+                          >
+                            <Icon size={15} aria-hidden="true" />
+                          </button>
+                        </Tooltip>
+                      ))}
                     </div>
-                    <Button
-                      className="result-download"
-                      size="small"
-                      href={result.download_url}
-                      download
+                    <Tooltip
                       title={`下载 ZIP · 图片存储：${result.storage === "oss" ? "OSS" : "本地"}`}
-                      icon={<DownloadOutlined />}
+                      trigger={["hover", "focus"]}
                     >
-                      下载 ZIP
-                    </Button>
+                      <Button
+                        className="result-download"
+                        size="small"
+                        href={result.download_url}
+                        download
+                        aria-label="下载 ZIP"
+                        icon={<DownloadOutlined />}
+                      />
+                    </Tooltip>
                   </div>
                 )}
-                <div className="ocr-status-group" aria-label="OCR 服务状态">
-                  {(["toc", "page"] as const).map((kind) => {
-                    const status = ocrStatus[kind];
-                    const title = `${kind === "toc" ? "目录 OCR" : "正文 OCR"}：${serviceLabel[status.state]}\n${status.detail}\n上次探测：${lastProbeAt || "等待探测"}`;
-                    return (
-                      <Tooltip key={kind} title={title}>
-                        <span className="ocr-status-item" aria-label={title}>
-                          <i className={`ocr-status-dot ${status.state}`} />
-                          <span>
-                            {kind === "toc" ? "目录 OCR" : "正文 OCR"}
-                          </span>
-                        </span>
-                      </Tooltip>
-                    );
-                  })}
-                  <Tooltip
-                    title={probing ? "正在探测 OCR 服务" : "OCR 与 OSS 设置"}
-                  >
-                    <Button
-                      className="settings-open-button"
-                      size="small"
-                      type="text"
-                      aria-label="OCR 与 OSS 设置"
-                      icon={<SettingOutlined />}
-                      onClick={() => setSettingsOpen(true)}
-                    />
-                  </Tooltip>
-                </div>
               </div>
             </div>
             <div className="right-bottom">
@@ -407,17 +492,30 @@ export default function App() {
                 />
               )}
               {result ? (
-                showSource ? (
-                  <pre className="markdown-source-view">{markdown}</pre>
-                ) : (
+                <div
+                  ref={resultViewRef}
+                  className={`result-view-content result-view-${resultView}`}
+                  onScrollCapture={resultView === "split" ? syncSplitScroll : undefined}
+                >
+                  {resultView !== "reading" && (
+                    <MarkdownEditor
+                      key={`editor:${sectionIndex}`}
+                      value={markdown}
+                      disabled={sectionIndex === undefined}
+                      onChange={(value) => {
+                        if (sectionIndex === undefined) return;
+                        setSourceDrafts((drafts) => ({ ...drafts, [sectionIndex]: value }));
+                      }}
+                    />
+                  )}
                   <MarkdownViewer
-                    key={`section:${selectedIndex}`}
+                    key={`section:${sectionIndex}`}
                     markdown={markdown}
-                    exercises={currentSection?.exercises || []}
+                    exercises={markdown === originalMarkdown ? currentSection?.exercises || [] : []}
                     imageBaseUrl={result.image_base_url}
                     onPageSelect={setJumpToPage}
                   />
-                )
+                </div>
               ) : uploading ? (
                 <div className="extract-running" role="status">
                   正在识别并整理习题…

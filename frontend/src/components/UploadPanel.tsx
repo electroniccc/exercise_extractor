@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Button, Select, Switch, Upload } from "antd";
 import { FilePdfOutlined, InboxOutlined } from "@ant-design/icons";
@@ -15,6 +16,7 @@ type Props = {
   extracted?: boolean;
   jumpToPage?: number | null;
   onReset?: () => void;
+  toolbarActions?: ReactNode;
 };
 
 const isPdf = (file: File) =>
@@ -38,6 +40,7 @@ export default function UploadPanel({
   extracted = false,
   jumpToPage,
   onReset,
+  toolbarActions,
 }: Props) {
   const [files, setFiles] = useState<File[]>(initialFiles);
   const filesRef = useRef<File[]>(initialFiles);
@@ -174,7 +177,7 @@ export default function UploadPanel({
           : "导入资料"}
       </span>
       <div className="upload-toolbar-actions">
-        {files.some(isPdf) && (
+        {!extracted && files.some(isPdf) && (
           <Button
             size="small"
             icon={<FilePdfOutlined />}
@@ -187,12 +190,13 @@ export default function UploadPanel({
         {files.length > 0 && (
           <Button
             size="small"
-            onClick={() => commitFiles([])}
+            onClick={extracted ? onReset : () => commitFiles([])}
             disabled={uploading}
           >
             重新选择
           </Button>
         )}
+        {toolbarActions}
       </div>
     </div>
   );
@@ -231,9 +235,12 @@ export default function UploadPanel({
             hideToolbar={!extracted}
             extra={
               extracted ? (
-                <Button size="small" onClick={onReset}>
-                  重新选择
-                </Button>
+                <>
+                  <Button size="small" onClick={onReset}>
+                    重新选择
+                  </Button>
+                  {toolbarActions}
+                </>
               ) : undefined
             }
           />
@@ -250,20 +257,7 @@ export default function UploadPanel({
   return (
     <div className={rootClass}>
       {portal}
-      {extracted ? (
-        <div className="upload-extraction-toolbar">
-          <span className="upload-extraction-heading">
-            {files.length} 张图片
-          </span>
-          <div className="upload-toolbar-actions">
-            <Button size="small" onClick={onReset}>
-              重新选择
-            </Button>
-          </div>
-        </div>
-      ) : (
-        toolbar
-      )}
+      {toolbar}
       <div className="pdf-controls upload-workspace-controls">
         <span className="pdf-total">{files.length} 张图片</span>
         <div className="upload-image-zoom-controls">

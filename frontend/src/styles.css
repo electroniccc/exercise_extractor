@@ -61,10 +61,22 @@ select {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  padding: 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
   color: #57606a;
-  font-size: 10px;
+  font-size: 12px;
   cursor: help;
 }
+.ocr-status-item:hover { background: #f6f8fa; }
+.ocr-status-card {
+  display: grid;
+  gap: 8px;
+  max-width: 320px;
+  overflow-wrap: anywhere;
+}
+.ocr-status-card small { color: #57606a; }
 .ocr-status-dot {
   width: 8px;
   height: 8px;
@@ -75,6 +87,10 @@ select {
 .ocr-status-dot.online {
   background: #2da44e;
   box-shadow: 0 0 0 2px #2da44e24;
+}
+.ocr-status-dot.partial {
+  background: #bf8700;
+  box-shadow: 0 0 0 2px #bf870024;
 }
 .ocr-status-dot.offline {
   background: #cf222e;
@@ -109,7 +125,11 @@ select {
   background: #f6f8fa;
 }
 .result-view-toggle button {
-  padding: 3px 8px;
+  display: grid;
+  width: 25px;
+  height: 22px;
+  place-items: center;
+  padding: 0;
   border: 0;
   border-radius: 3px;
   background: transparent;
@@ -117,7 +137,8 @@ select {
   font-size: 11px;
   cursor: pointer;
 }
-.result-view-toggle button.active {
+.result-view-toggle button:hover { color: #0969da; }
+.result-view-toggle button[aria-pressed="true"] {
   background: #fff;
   color: #1f2328;
   box-shadow: 0 1px 2px #1f23281a;
@@ -125,25 +146,48 @@ select {
 .result-download {
   flex: 0 0 auto;
 }
-.right-bottom > .markdown-viewer {
+.result-view-content {
+  position: relative;
+  display: flex;
+  flex-direction: column;
   height: 100%;
-  flex: 1 1 auto;
+  min-height: 0;
+}
+.result-view-content > .markdown-viewer,
+.result-view-content > .markdown-editor-shell {
+  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
 }
-.right-bottom > .markdown-viewer .markdown-viewer-content {
+.result-view-content > .markdown-editor-shell { border: 0; }
+.result-view-split > .markdown-editor-shell {
+  border-bottom: 1px solid #d0d7de;
+}
+.result-view-source > .markdown-viewer {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+}
+.result-view-content > .markdown-viewer .markdown-viewer-content {
   min-height: 0;
   flex: 1 1 auto;
   overflow: auto;
   scrollbar-gutter: stable;
 }
 .markdown-source-view {
+  position: relative;
+  display: block;
+  width: calc(100% - 44px);
   min-width: 0;
   height: 100%;
   flex: 1 1 auto;
-  margin: 0;
-  padding: 12px 16px;
+  margin: 0 0 0 44px;
+  padding: 10px 12px;
+  border: 0;
+  resize: none;
   overflow: auto;
+  scrollbar-gutter: stable;
+  tab-size: 4;
   color: #24292f;
   background: #fff;
   font:
@@ -153,6 +197,10 @@ select {
     monospace;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.markdown-source-view:focus-visible {
+  outline: 2px solid #0969da;
+  outline-offset: -2px;
 }
 .extract-empty-hint {
   position: absolute;
@@ -379,10 +427,6 @@ select {
     gap: 5px;
     padding-inline: 2px;
   }
-  .ocr-status-item {
-    gap: 3px;
-    font-size: 9px;
-  }
   .ocr-status-dot {
     width: 7px;
     height: 7px;
@@ -391,12 +435,6 @@ select {
   .result-toolbar-actions {
     gap: 3px;
     margin-right: 3px;
-  }
-  .result-view-toggle button {
-    padding-inline: 5px;
-  }
-  .result-download {
-    padding-inline: 6px;
   }
   .extract-preview-actions {
     max-width: calc(100vw - 24px);
