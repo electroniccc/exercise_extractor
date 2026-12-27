@@ -9,6 +9,7 @@ import ServiceSettingsModal from "./components/ServiceSettingsModal";
 import UploadPanel from "./components/UploadPanel";
 import type { SectionTab } from "./components/SectionBar";
 import { readExtractionEvents } from "./extractionStream";
+import { apiErrorDetail, httpError, requestApi } from "./apiErrors";
 
 export type DocType = "textbook" | "exercise_book" | "exampaper";
 type Exercise = {
@@ -156,10 +157,10 @@ export default function App() {
     const timeout = window.setTimeout(() => controller.abort(), 9_000);
     const request = (async () => {
       try {
-        const response = await fetch("/api/ocr-status", {
+        const response = await requestApi("/api/ocr-status", {
           signal: controller.signal,
         });
-        if (!response.ok) throw new Error(`状态接口返回 ${response.status}`);
+        if (!response.ok) throw httpError(response, await response.json().catch(() => null));
         const payload = (await response.json()) as Partial<OcrStatusResponse>;
         const normalize = (
           value: Partial<OcrStatus> | undefined,
@@ -316,10 +317,9 @@ export default function App() {
     body.append("doc_type", docType);
     body.append("use_oss", String(useOss));
     try {
-      const response = await fetch("/api/extract/stream", { method: "POST", body });
+      const response = await requestApi("/api/extract/stream", { method: "POST", body });
       if (!response.ok) {
-        const payload = await response.json().catch(() => ({}));
-        throw new Error(typeof payload.detail === "string" ? payload.detail : `提取失败（${response.status}）`);
+        throw httpError(response, await response.json().catch(() => null));
       }
       let receivedSection = false;
       for await (const { event, data } of readExtractionEvents(response)) {
@@ -337,13 +337,13 @@ export default function App() {
           setPreview(null);
           return;
         } else if (event === "error") {
-          throw new Error((data as { detail: string }).detail);
+          throw new Error(apiErrorDetail(data) ?? "提取服务报告了错误，请检查 OCR 服务状态和 Web 服务日志。");
         }
       }
-      throw new Error("提取进度流提前断开，请重试。");
+      throw new Error("连接在收到完整提取结果前关闭。请检查网络或 Web 服务是否重启，再重新提取。");
     } catch (reason) {
       setPreview(null);
-      setError(reason instanceof Error ? reason.message : "提取失败，请重试。");
+      setError(reason instanceof Error ? reason.message : "提取失败。请检查 Web 服务日志。");
     } finally {
       setUploading(false);
     }
@@ -361,15 +361,16 @@ export default function App() {
     setSaving(true);
     setError("");
     try {
-      const response = await fetch(result.image_base_url.replace(/\/$/, ""), {
+      const response = await requestApi(result.image_base_url.replace(/\/$/, ""), {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ revision: result.revision, sections: edits }),
         signal: controller.signal,
       });
       const payload = await response.json().catch(() => null);
-      if (!response.ok || !Array.isArray(payload?.sections) || typeof payload.revision !== "string") {
-        throw new Error(typeof payload?.detail === "string" ? payload.detail : `保存失败（${response.status}）`);
+      if (!response.ok) throw httpError(response, payload);
+      if (!Array.isArray(payload?.sections) || typeof payload.revision !== "string") {
+        throw new Error("服务器返回的保存结果缺少章节或版本信息。");
       }
       if (saveRequestRef.current === controller) {
         setResult(payload as ExtractionResult);
@@ -378,7 +379,7 @@ export default function App() {
       }
     } catch (reason) {
       if (saveRequestRef.current === controller) {
-        setError(reason instanceof Error ? reason.message : "保存失败，请重试。");
+        setError(`保存校对失败，草稿仍在当前页面。${reason instanceof Error ? reason.message : "请检查 Web 服务日志。"}`);
       }
     } finally {
       if (saveRequestRef.current === controller) {

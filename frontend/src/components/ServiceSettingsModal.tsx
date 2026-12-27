@@ -9,6 +9,7 @@ import {
   Modal,
   Tabs,
 } from "antd";
+import { httpError, requestApi } from "../apiErrors";
 
 type SettingsResponse = {
   values: Record<string, unknown>;
@@ -47,17 +48,14 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 12_000);
   try {
-    const response = await fetch(url, { ...init, signal: controller.signal });
-    const payload = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      const detail = payload.detail || payload.error;
-      throw new Error(detail || `请求失败（${response.status}）`);
-    }
-    return payload as T;
+    const response = await requestApi(url, { ...init, signal: controller.signal });
+    if (!response.ok) throw httpError(response, await response.json().catch(() => null));
+    return await response.json() as T;
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") {
-      throw new Error("请求超时，请检查服务连接后重试。");
+      throw new Error("等待 Web 服务响应超过 12 秒，请检查服务连接后重试。");
     }
+    if (error instanceof SyntaxError) throw new Error("服务器返回的设置数据格式无效。");
     throw error;
   } finally {
     window.clearTimeout(timeout);
@@ -120,7 +118,7 @@ export default function ServiceSettingsModal({
       onSaved(Boolean(payload.oss_available));
     } catch (reason) {
       if (loadId === loadIdRef.current) {
-        setError(reason instanceof Error ? reason.message : "无法读取配置。");
+        setError(`无法读取设置。${reason instanceof Error ? reason.message : ""}`);
       }
     } finally {
       if (loadId === loadIdRef.current) setLoading(false);
@@ -189,7 +187,7 @@ export default function ServiceSettingsModal({
       setSaved(true);
       onRefreshStatus();
     } catch (reason) {
-      if (reason instanceof Error) setError(reason.message);
+      setError(`无法保存设置。${reason instanceof Error ? reason.message : ""}`);
     } finally {
       setSaving(false);
     }

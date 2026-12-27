@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import errno
 import hashlib
 import json
 import os
@@ -17,6 +18,8 @@ from typing import Annotated, Any, Callable, Iterator
 from urllib.parse import unquote, urlsplit
 
 import anyio
+import httpx
+import pymupdf
 from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -49,6 +52,10 @@ _ALLOWED_IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 _MAX_FILES = 20
 _MAX_TOTAL_BYTES = 256 * 1024 * 1024
 _MAX_EDIT_BYTES = 16 * 1024 * 1024
+_NO_EXERCISES = (
+    "未识别到带题号的习题。请确认页面包含清晰可读的题号，"
+    "所选资料类型与原文一致，并检查正文 OCR 服务状态。"
+)
 _IMG_TAG_RE = re.compile(r'''(<img\b[^>]*?\s+src\s*=\s*)(["'])(.*?)\2''', re.I)
 _MD_IMAGE_RE = re.compile(r'(!\[[^]\r\n]*\]\()(<?)([^\s)>]+)(>?)(?=\s|\))')
 
@@ -285,7 +292,7 @@ def _finalize_extraction(
     document_name: str, doc_type: str, use_oss: bool, settings: dict[str, Any],
 ) -> dict[str, Any]:
     if not any(section.get("exercises") for section in sections):
-        raise HTTPException(status_code=422, detail="No exercises found. Check the document type and uploaded content.")
+        raise HTTPException(status_code=422, detail=_NO_EXERCISES)
     run_id = result_dir.name
     with tempfile.TemporaryDirectory(dir=result_dir) as staged:
         archive_path = Path(staged) / "collection.zip"
@@ -294,7 +301,13 @@ def _finalize_extraction(
             archive.writestr("images/", "")
             for relative in sorted(set(copied.values())):
                 archive.write(result_dir / relative, relative)
-        urls = _upload_oss(copied, result_dir, run_id, settings) if use_oss else {}
+        try:
+            urls = _upload_oss(copied, result_dir, run_id, settings) if use_oss else {}
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502,
+                detail="习题配图上传 OSS 失败。请检查 OSS 地址、桶名、密钥和写入权限，或关闭「上传图片到 OSS」后重试。",
+            ) from exc
         metadata = {"doc_type": doc_type, "document_name": document_name, "use_oss": use_oss, "image_urls": urls}
         (result_dir / "metadata.json").write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
         payload = _result_payload(run_id, section_data, metadata)
@@ -305,7 +318,7 @@ def _finalize_extraction(
 def _collection_path(run_id: str) -> Path:
     path = _results_root() / run_id / "collection.zip"
     if not re.fullmatch(r"[0-9a-f]{32}", run_id) or not path.is_file():
-        raise HTTPException(status_code=404, detail="Result not found.")
+        raise HTTPException(status_code=404, detail="服务器上找不到这次提取结果，请重新提取。")
     return path
 
 
@@ -388,17 +401,17 @@ async def _stage_upload(
     except SettingsError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
     if doc_type not in {"textbook", "exercise_book", "exampaper"}:
-        raise HTTPException(status_code=422, detail="Choose a supported document type.")
+        raise HTTPException(status_code=422, detail="资料类型无效。请选择教材习题、习题集或试卷。")
     if use_oss and not _oss_available(settings):
-        raise HTTPException(status_code=422, detail="OSS storage is not configured.")
+        raise HTTPException(status_code=422, detail="OSS 配置不完整。请填写服务地址、访问密钥和桶名，或关闭「上传图片到 OSS」。")
     if not files or len(files) > _MAX_FILES:
-        raise HTTPException(status_code=413, detail=f"Upload between 1 and {_MAX_FILES} files.")
+        raise HTTPException(status_code=413, detail=f"收到 {len(files)} 个文件。请上传 1 个 PDF 或 1 至 {_MAX_FILES} 张图片。")
     suffixes = [Path(upload.filename or "").suffix.lower() for upload in files]
     has_pdf = ".pdf" in suffixes
     if has_pdf and (len(files) != 1 or suffixes[0] != ".pdf"):
-        raise HTTPException(status_code=415, detail="Upload one PDF or a group of images, not both.")
+        raise HTTPException(status_code=415, detail="每次只支持一个 PDF 或一组图片。请将多个 PDF 或混合文件分开上传。")
     if not has_pdf and any(suffix not in _ALLOWED_IMAGES for suffix in suffixes):
-        raise HTTPException(status_code=415, detail="Upload a PDF or supported image files.")
+        raise HTTPException(status_code=415, detail="文件格式不支持。请上传 PDF、PNG、JPG、WebP、BMP 或 TIFF。")
 
     directory = tempfile.TemporaryDirectory(prefix="exercise-extractor-web-")
     paths: list[str] = []
@@ -406,14 +419,20 @@ async def _stage_upload(
     try:
         for index, upload in enumerate(files):
             path = Path(directory.name) / f"source-{index}{suffixes[index]}"
+            bytes_before_file = total_bytes
             with path.open("wb") as target:
                 while data := await upload.read(min(1024 * 1024, _MAX_TOTAL_BYTES - total_bytes + 1)):
                     total_bytes += len(data)
                     if total_bytes > _MAX_TOTAL_BYTES:
-                        raise HTTPException(status_code=413, detail="The total upload size exceeds 256 MiB.")
+                        raise HTTPException(status_code=413, detail="上传文件总大小超过 256 MiB。请压缩文件或分批上传。")
                     target.write(data)
+            if total_bytes == bytes_before_file:
+                raise HTTPException(status_code=422, detail=f"第 {index + 1} 个文件为空。请重新选择该文件。")
             paths.append(str(path))
             await upload.close()
+    except OSError as exc:
+        directory.cleanup()
+        raise HTTPException(status_code=500, detail="服务器无法暂存上传文件。请检查磁盘空间和临时目录写入权限。") from exc
     except BaseException:
         directory.cleanup()
         raise
@@ -450,6 +469,36 @@ async def extract(
         raise HTTPException(status_code=502, detail="Document extraction failed.") from exc
 
 
+def _stream_error_detail(exc: Exception, stage: str, hint: str, *, reading_document: bool) -> str:
+    """Describe known failures using fixed text, without forwarding exception bodies."""
+    if reading_document and isinstance(exc, pymupdf.FileDataError):
+        return f"{stage}失败：无法读取 PDF 或图片。请确认文件可以打开，并尝试重新导出后再上传。"
+    if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+        return f"{stage}失败：服务器磁盘空间不足。请释放空间后重试。"
+    if isinstance(exc, PermissionError):
+        return f"{stage}失败：服务器没有文件访问权限。请检查服务运行用户的目录权限。"
+    if reading_document:
+        # The OCR SDK may wrap HTTPX errors in a higher-level connection error.
+        cause: BaseException | None = exc
+        seen: set[int] = set()
+        while cause is not None and id(cause) not in seen:
+            seen.add(id(cause))
+            if isinstance(cause, Timeout):
+                return f"{stage}失败：等待 OCR 缓存锁超时。请等同一文档的其他提取任务结束后重试。"
+            if isinstance(cause, (httpx.TimeoutException, TimeoutError)):
+                return f"{stage}失败：OCR 服务请求超时。{hint}"
+            if isinstance(cause, (httpx.NetworkError, ConnectionError)):
+                return f"{stage}失败：无法连接 OCR 服务。{hint}"
+            if isinstance(cause, httpx.HTTPStatusError):
+                status = cause.response.status_code
+                reason = "OCR 服务鉴权失败" if status in {401, 403} else "OCR 服务返回错误"
+                return f"{stage}失败：{reason}（HTTP {status}）。{hint}"
+            if isinstance(cause, ImportError):
+                return f"{stage}失败：服务器缺少 OCR 依赖。请在项目环境中检查 [extraction] 依赖和目录识别组件是否已安装。"
+            cause = cause.__cause__
+    return f"{stage}失败。{hint}"
+
+
 @app.post("/api/extract/stream")
 async def extract_stream(
     files: Annotated[list[UploadFile], File()],
@@ -467,39 +516,52 @@ async def extract_stream(
 
     def produce() -> None:
         completed = False
+        stage = "准备提取目录"
+        hint = "请检查服务器结果目录的写入权限和磁盘空间。"
+        ocr_hint = (
+            "请在「OCR 与 OSS 设置」中检查正文 OCR 的服务地址、模型名称和密钥。"
+            if doc_type == "exampaper" else
+            "请在「OCR 与 OSS 设置」中检查目录 OCR 和正文 OCR 的服务地址、模型名称和密钥。"
+        )
         try:
             try:
                 with directory:
-                    sections, cache_root = _iter_extraction(paths, document_name, doc_type, settings)
                     result_dir.mkdir(parents=True, exist_ok=False)
+                    stage, hint = "读取上传文件", "请确认 PDF 或图片可以正常打开。"
+                    sections, cache_root = _iter_extraction(paths, document_name, doc_type, settings)
+                    stage, hint = "识别文档与切分习题", ocr_hint
                     local_sections = []
                     copied: dict[str, str] = {}
                     try:
                         for section in sections:
+                            stage, hint = "整理习题配图", "请检查 OCR 缓存中的配图是否齐全，或重新提取。"
                             local = copy.deepcopy(section)
                             _prepare_images([local], cache_root, result_dir, copied)
                             local_sections.append(local)
                             preview = copy.deepcopy(local)
                             _preview_image_refs([preview], image_base, {})
                             send_event("section", {"section": preview, "image_base_url": image_base})
+                            stage, hint = "识别文档与切分习题", ocr_hint
                     finally:
                         close = getattr(sections, "close", None)
                         if close is not None:
                             close()
+                stage, hint = "匹配答案", "请检查原文题号和答案编号是否对应。"
+                local_sections = match_collection_answers(local_sections)
+                stage, hint = "生成 ZIP", "请检查服务器结果目录的写入权限和磁盘空间。"
                 result = _finalize_extraction(
-                    result_dir, match_collection_answers(local_sections), copied,
-                    document_name, doc_type, use_oss, settings,
+                    result_dir, local_sections, copied, document_name, doc_type, use_oss, settings,
                 )
                 completed = True
                 send_event("complete", result)
             except HTTPException as exc:
                 send_event("error", {"detail": exc.detail})
-            except (TypeError, ValueError):
-                send_event("error", {"detail": "提取设置或源文档数据有误。"})
             except (anyio.BrokenResourceError, anyio.ClosedResourceError):
                 raise
-            except Exception:  # noqa: BLE001
-                send_event("error", {"detail": "文档提取失败。"})
+            except Exception as exc:  # noqa: BLE001
+                reading_document = stage in {"读取上传文件", "识别文档与切分习题"}
+                detail = _stream_error_detail(exc, stage, hint, reading_document=reading_document)
+                send_event("error", {"detail": detail})
         except (anyio.BrokenResourceError, anyio.ClosedResourceError):
             pass  # The client disconnected.
         finally:
@@ -561,12 +623,18 @@ def save_result(run_id: str, edits: ResultEdits) -> dict[str, Any]:
                 def portable_image(src: str) -> str:
                     relative = relative_urls.get(src, src.removeprefix(base)).removeprefix("./")
                     if relative.startswith("images/") and (relative not in images or images[relative].is_dir()):
-                        raise ValueError("Unknown collection image")
+                        raise ValueError("图片未包含在本次提取结果中")
                     _validate_durable_images(f"![]({relative})")
                     return relative
 
                 for edit in edits.sections:
-                    markdown = _rewrite_image_refs(edit.markdown, portable_image)
+                    try:
+                        markdown = _rewrite_image_refs(edit.markdown, portable_image)
+                    except ValueError as exc:
+                        raise HTTPException(
+                            status_code=422,
+                            detail=f"第 {edit.index + 1} 节的图片链接无效。请使用本次提取的图片或公开可长期访问的 HTTP(S) 图片链接。",
+                        ) from exc
                     section = sections[edit.index]
                     doc_type = metadata.get("doc_type", "textbook")
                     updated = reparse_exercises(section, markdown, doc_type=doc_type)
@@ -587,7 +655,7 @@ def save_result(run_id: str, edits: ResultEdits) -> dict[str, Any]:
     except Timeout as exc:
         raise HTTPException(status_code=409, detail="另一项校对正在保存，请稍后重试。") from exc
     except (TypeError, ValueError) as exc:
-        raise HTTPException(status_code=422, detail="无法保存本次校对，请检查 Markdown 和图片地址。") from exc
+        raise HTTPException(status_code=422, detail="无法重新切分校对稿。请检查 Markdown 的题号和章节结构。") from exc
     return _result_payload(run_id, section_data, metadata)
 
 

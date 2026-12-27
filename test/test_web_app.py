@@ -9,6 +9,7 @@ from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
 from fastapi import UploadFile
 from fastapi.testclient import TestClient
 from exercise_extractor.web_app import app, extract_stream, _run_extraction
@@ -235,8 +236,51 @@ class TestWebApp(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             events = [self._sse_event(frame) for frame in response.text.split('\n\n') if frame.startswith('event:')]
             self.assertEqual([event for event, _ in events], ['section', 'error'])
+            self.assertIn('识别文档与切分习题失败', events[-1][1]['detail'])
             self.assertNotIn('private OCR service failure', response.text)
             self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_stream_explains_wrapped_ocr_timeout(self):
+        def sections():
+            yield self._section()[0]
+            raise RuntimeError('private OCR configuration') from httpx.ReadTimeout('private endpoint')
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+                os.environ, {'EXERCISE_EXTRACTOR_WEB_RESULTS_DIR': directory}), patch(
+                'exercise_extractor.web_app._iter_extraction', return_value=(sections(), Path(directory))):
+            response = TestClient(app).post(
+                '/api/extract/stream', data={'doc_type': 'exampaper'},
+                files={'files': ('source.pdf', b'pdf', 'application/pdf')},
+            )
+        self.assertIn('OCR 服务请求超时', response.text)
+        self.assertIn('正文 OCR', response.text)
+        self.assertNotIn('目录 OCR', response.text)
+        self.assertNotIn('private', response.text)
+
+    def test_stream_explains_oss_failure_without_publishing_archive(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+                os.environ, {'EXERCISE_EXTRACTOR_WEB_RESULTS_DIR': directory}), patch(
+                'exercise_extractor.web_app._oss_available', return_value=True), patch(
+                'exercise_extractor.web_app._iter_extraction',
+                return_value=(iter(self._section()), Path(directory))), patch(
+                'exercise_extractor.web_app._upload_oss', side_effect=RuntimeError('private storage error')):
+            response = TestClient(app).post(
+                '/api/extract/stream', data={'use_oss': 'true'},
+                files={'files': ('source.pdf', b'pdf', 'application/pdf')},
+            )
+            self.assertIn('习题配图上传 OSS 失败', response.text)
+            self.assertNotIn('private storage error', response.text)
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_extract_stream_rejects_empty_file_before_starting(self):
+        response = TestClient(app).post(
+            '/api/extract/stream', files=[
+                ('files', ('page-1.png', b'png', 'image/png')),
+                ('files', ('page-2.png', b'', 'image/png')),
+            ],
+        )
+        self.assertEqual(response.status_code, 422)
+        self.assertIn('第 2 个文件为空', response.json()['detail'])
 
     def test_oss_preview_uses_public_url_and_requires_configuration(self):
         client = TestClient(app)

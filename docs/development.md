@@ -70,6 +70,9 @@ Web UI 使用 `POST /api/extract/stream` 上传同样的 multipart 字段，并�
 `section` 事件携带 `section` 和 `image_base_url`，收到后即可在阅读视图中切换章节和查看配图。
 `complete` 事件携带与 `/api/extract` 相同的最终结果，届时才开放编辑和下载。
 流开始后的提取错误通过 `error` 事件返回 `detail`，未完成的结果不会生成可保存、可下载的归档。
+Web UI 会提示失败环节和对应的检查项。上传校验会指出空文件、格式和大小限制。
+请求失败会显示 HTTP 状态及可用的错误详情，流式提取会提示文档识别、配图、OSS 上传或打包等环节的失败。
+这些提示使用预设文案，不直接展示 OCR 服务响应正文、异常消息或密钥。
 两次事件之间长时间无输出时会发送 SSE 心跳。预览出现的时机由各文档类型的提取迭代器决定，试卷仍先整卷 OCR。
 
 `GET /api/results/{run_id}` 返回服务器当前保存的结果。`PUT /api/results/{run_id}`

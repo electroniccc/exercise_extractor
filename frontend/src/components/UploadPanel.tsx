@@ -20,10 +20,10 @@ type Props = {
 };
 
 const isPdf = (file: File) =>
-  file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+  /\.pdf$/i.test(file.name);
 const isImage = (file: File) =>
-  file.type.startsWith("image/") ||
   /\.(png|jpe?g|webp|bmp|tiff?)$/i.test(file.name);
+const MAX_TOTAL_BYTES = 256 * 1024 * 1024;
 const docTypes: { value: DocType; label: string }[] = [
   { value: "textbook", label: "教材习题" },
   { value: "exercise_book", label: "习题集" },
@@ -67,34 +67,34 @@ export default function UploadPanel({
     setError("");
   };
   const addFiles = (incoming: File[]) => {
-    const accepted = incoming.filter((file) => isPdf(file) || isImage(file));
-    if (!accepted.length) {
-      setError("请选择 PDF 或常见图片文件。");
+    const unsupported = incoming.find((file) => !isPdf(file) && !isImage(file));
+    if (unsupported) {
+      setError(`无法添加「${unsupported.name}」。支持 PDF、PNG、JPG、WebP、BMP 和 TIFF。`);
       return;
     }
-    const pdfs = accepted.filter(isPdf);
+    const empty = incoming.find((file) => file.size === 0);
+    if (empty) {
+      setError(`「${empty.name}」是空文件，请重新选择。`);
+      return;
+    }
+    const next = [...filesRef.current, ...incoming];
+    const totalBytes = next.reduce((total, file) => total + file.size, 0);
+    if (totalBytes > MAX_TOTAL_BYTES) {
+      setError(`加入这些文件后，总大小为 ${(totalBytes / 1024 ** 2).toFixed(1)} MiB，超过 256 MiB 上限。请压缩文件或分批上传。`);
+      return;
+    }
+    const pdfs = next.filter(isPdf);
     if (pdfs.length) {
-      if (pdfs.length !== accepted.length || filesRef.current.some(isImage)) {
-        setError("PDF 和图片请分开上传。");
+      if (pdfs.length !== next.length) {
+        setError("PDF 和图片需要分开上传。请每次只选择其中一种。");
         return;
       }
-      const next = filesRef.current.some(isPdf)
-        ? [...filesRef.current, ...pdfs]
-        : pdfs;
       if (next.length > 1) {
-        setError("一次只能上传一个 PDF 文件。");
+        setError(`共选择了 ${next.length} 个 PDF。每次只支持上传 1 个，请分批上传。`);
         return;
       }
-      commitFiles(next);
-      return;
-    }
-    if (filesRef.current.some(isPdf)) {
-      setError("请先移除 PDF，再上传图片。");
-      return;
-    }
-    const next = [...filesRef.current, ...accepted];
-    if (next.length > 20) {
-      setError("最多上传 20 张图片。");
+    } else if (next.length > 20) {
+      setError(`共选择了 ${next.length} 张图片，超过 20 张上限。请分批上传。`);
       return;
     }
     commitFiles(next);
@@ -117,7 +117,7 @@ export default function UploadPanel({
 
   const picker = (
     <Upload.Dragger
-      accept="image/*,application/pdf,.pdf"
+      accept=".pdf,.png,.jpg,.jpeg,.webp,.bmp,.tif,.tiff"
       multiple
       disabled={uploading}
       showUploadList={false}
