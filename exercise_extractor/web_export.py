@@ -1,4 +1,4 @@
-"""Build a Praxfect-ready Markdown collection from extracted section JSON."""
+"""Build a Markdown collection from extracted section JSON."""
 
 from __future__ import annotations
 
