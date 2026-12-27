@@ -12,3 +12,7 @@ temp
 .minio-data
 .superpowers
 
+# Web UI build output and local extraction artifacts
+exercise_extractor/web/dist/
+.exercise_extractor_web_results/
+.exercise_extractor_web_settings.json

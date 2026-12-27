@@ -1,47 +1,82 @@
-"""Optional local web workspace for exporting extracted documents as Markdown.
-
-Run with ``python -m exercise_extractor.web_app``. The server binds to loopback.
-"""
+"""Local FastAPI workspace for extracting and downloading exercise collections."""
 
 from __future__ import annotations
 
-import asyncio
+import copy
+import hashlib
+import json
 import os
 import re
+import shutil
 import tempfile
-from pathlib import Path
-from typing import Annotated
+import uuid
+import zipfile
+from pathlib import Path, PurePosixPath
+from typing import Annotated, Any
+from urllib.parse import unquote, urlsplit
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
-from .api import extract_exercise
-from .web_export import build_collection_markdown
+from .api import _prepare_source, extract_exercise
+from .ocr_cache import page_cache_is_ready
+from .utils import compute_file_hash
+from .web_settings import (
+    SettingsError,
+    get_settings,
+    public_settings,
+    update_settings,
+    valid_http_url,
+    valid_oss_endpoint,
+)
+from .web_export import build_collection_markdown, match_collection_answers
 
 app = FastAPI(title="Exercise Extractor", docs_url=None, redoc_url=None)
+_DIST_ASSETS = Path(__file__).with_name("web") / "dist" / "assets"
+if _DIST_ASSETS.is_dir():
+    app.mount("/assets", StaticFiles(directory=_DIST_ASSETS), name="web-assets")
 _ALLOWED_IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 _MAX_FILES = 20
 _MAX_TOTAL_BYTES = 256 * 1024 * 1024
+_IMG_TAG_RE = re.compile(r'<img\s+[^>]*?src="([^"]+)"[^>]*>', re.I)
+_MD_IMAGE_RE = re.compile(r'(!\[[^]]*\]\()([^\s)]+)(\))')
 
 
-def _oss_options() -> dict[str, object]:
-    endpoint = os.environ.get("EXERCISE_EXTRACTOR_OSS_ENDPOINT")
-    access_key = os.environ.get("EXERCISE_EXTRACTOR_OSS_ACCESS_KEY")
-    secret_key = os.environ.get("EXERCISE_EXTRACTOR_OSS_SECRET_KEY")
-    bucket = os.environ.get("EXERCISE_EXTRACTOR_OSS_BUCKET")
-    if not all((endpoint, access_key, secret_key, bucket)):
+def _oss_options(settings: dict[str, Any] | None = None) -> dict[str, object]:
+    values = settings if settings is not None else get_settings()
+    required = {key: values.get(key) for key in (
+        "oss_endpoint", "oss_access_key", "oss_secret_key", "oss_bucket",
+    )}
+    if not valid_oss_endpoint(required["oss_endpoint"]) or not all(required.values()):
         return {}
     return {
-        "oss_endpoint": endpoint,
-        "oss_access_key": access_key,
-        "oss_secret_key": secret_key,
-        "oss_bucket": bucket,
-        "oss_region": os.environ.get("EXERCISE_EXTRACTOR_OSS_REGION"),
-        "oss_prefix": os.environ.get("EXERCISE_EXTRACTOR_OSS_PREFIX", ""),
-        "oss_use_ssl": os.environ.get("EXERCISE_EXTRACTOR_OSS_USE_SSL", "false").lower() == "true",
-        "oss_public_base_url": os.environ.get("EXERCISE_EXTRACTOR_OSS_PUBLIC_BASE_URL"),
+        "oss_endpoint": required["oss_endpoint"],
+        "oss_access_key": required["oss_access_key"],
+        "oss_secret_key": required["oss_secret_key"],
+        "oss_bucket": required["oss_bucket"],
+        "oss_region": values.get("oss_region"),
+        "oss_prefix": values.get("oss_prefix", ""),
+        "oss_use_ssl": bool(values.get("oss_use_ssl")),
+        "oss_public_base_url": (
+            values.get("oss_public_base_url")
+            if valid_http_url(values.get("oss_public_base_url"))
+            else None
+        ),
     }
+
+
+def _oss_available(settings: dict[str, Any] | None = None) -> bool:
+    return bool(_oss_options(settings))
+
+
+def _results_root() -> Path:
+    return Path(os.environ.get("EXERCISE_EXTRACTOR_WEB_RESULTS_DIR", ".exercise_extractor_web_results")).expanduser().resolve()
+
+
+def _cache_root(cache_dir: str, file_hash: str) -> Path:
+    return (Path(cache_dir).resolve() / "exercise_extractor" / file_hash / "markdown").resolve()
 
 
 def _safe_name(value: str) -> str:
@@ -49,39 +84,242 @@ def _safe_name(value: str) -> str:
     return cleaned or "exercise-collection"
 
 
-def _run_extraction(paths: list[str], name: str, doc_type: str) -> list[dict]:
-    ocr_options = {
-        key: os.environ[env]
-        for key, env in {
-            "vl_rec_server_url": "EXERCISE_EXTRACTOR_VL_REC_SERVER_URL",
-            "vl_rec_api_model_name": "EXERCISE_EXTRACTOR_VL_REC_API_MODEL_NAME",
-            "ocr_engine": "EXERCISE_EXTRACTOR_OCR_ENGINE",
-            "ocr_device": "EXERCISE_EXTRACTOR_OCR_DEVICE",
-        }.items()
-        if os.environ.get(env)
+def _run_extraction(
+    paths: list[str], name: str, doc_type: str,
+    settings: dict[str, Any] | None = None,
+) -> tuple[list[dict], Path]:
+    """Extract from original PDF/image paths using one frozen settings snapshot."""
+    values = settings if settings is not None else get_settings()
+    cache_dir = os.environ.get("EXERCISE_EXTRACTOR_OCR_CACHE", ".ocr_cache")
+    prepared_source, _, _ = _prepare_source(paths, cache_dir)
+    file_hash = compute_file_hash(prepared_source)
+    model_dir = values.get("model_dir")
+    if not isinstance(model_dir, str) or not model_dir.strip():
+        raise ValueError("请在设置中配置 model_dir 后再提取。")
+    ocr_url = values.get("vl_rec_server_url", "")
+    toc_url = values.get("toc_api_base_url", "")
+    ocr_url_valid = valid_http_url(ocr_url)
+    toc_url_valid = valid_http_url(toc_url)
+    options = {
+        "model_dir": model_dir,
+        "ocr_engine": values.get("ocr_engine") or None,
+        "ocr_device": values.get("ocr_device") or None,
+        "vl_rec_server_url": ocr_url if ocr_url_valid else "",
+        "vl_rec_api_model_name": values.get("vl_rec_api_model_name") or "",
+        "vl_rec_max_concurrency": values.get("vl_rec_max_concurrency", 4),
+        # Blank endpoint/key values are explicit: adapters must not fall back to
+        # credentials from process environment for this request.
+        "vl_rec_api_key": values.get("vl_rec_api_key", "") if ocr_url_valid else "",
+        "toc_api_base_url": toc_url if toc_url_valid else "",
+        "toc_vllm_name": values.get("toc_vllm_name") or "",
+        "toc_api_key": values.get("toc_api_key", "") if toc_url_valid else "",
+        "toc_ocr_engine": values.get("toc_ocr_engine") or None,
+        "toc_ocr_device": values.get("toc_ocr_device") or None,
     }
-    return list(extract_exercise(
+    # Keep original image paths so extract_exercise can preserve image input
+    # semantics; prepared_source is used only for the exact OCR cache hash.
+    sections = list(extract_exercise(
         paths,
         doc_type=doc_type,
         document_name=name,
-        ocr_cache=os.environ.get("EXERCISE_EXTRACTOR_OCR_CACHE", ".ocr_cache"),
-        **ocr_options,
-        **_oss_options(),
+        ocr_cache=cache_dir,
+        **options,
     ))
+    return sections, _cache_root(cache_dir, file_hash)
+
+
+def _local_image(src: str, cache_root: Path) -> Path | None:
+    parsed = urlsplit(src)
+    if parsed.scheme or parsed.netloc:
+        return None
+    raw_candidate = Path(unquote(src))
+    candidate = raw_candidate.resolve()
+    try:
+        relative = candidate.relative_to(cache_root)
+    except ValueError:
+        return None
+    if len(relative.parts) != 3 or not relative.parts[0].startswith("page_") or relative.parts[1] != "imgs":
+        return None
+    if candidate.suffix.lower() not in _ALLOWED_IMAGES:
+        return None
+    page_dir = cache_root / relative.parts[0]
+    page_num = relative.parts[0].removeprefix("page_")
+    if (not page_num.isdigit() or raw_candidate.is_symlink() or page_dir.is_symlink() or
+            not page_cache_is_ready(str(cache_root), int(page_num)) or not candidate.is_file()):
+        return None
+    try:
+        json.loads((page_dir / "page.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError):
+        return None
+    if candidate.stat().st_size <= 0:
+        return None
+    return candidate
+
+
+def _prepare_images(sections: list[dict[str, Any]], cache_root: Path, result_dir: Path) -> dict[str, str]:
+    """Copy only current-input READY cache assets and rewrite refs to ZIP-safe paths."""
+    image_dir = result_dir / "images"
+    image_dir.mkdir(parents=True, exist_ok=True)
+    copied: dict[str, str] = {}
+
+    def rewrite(src: str) -> str:
+        if src in copied:
+            return copied[src]
+        if urlsplit(src).scheme in {"http", "https"}:
+            return src
+        local = _local_image(src, cache_root)
+        if local is None:
+            raise ValueError("An extracted local image was outside this request's ready OCR cache.")
+        digest = hashlib.sha256(str(local).encode("utf-8")).hexdigest()[:16]
+        suffix = local.suffix.lower() or ".img"
+        safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", local.name).strip("._-") or f"figure{suffix}"
+        filename = f"{digest}_{safe_name}"
+        page_relative = local.parent.parent.name
+        destination = image_dir / page_relative / filename
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(local, destination)
+        relative = f"images/{page_relative}/{filename}"
+        copied[src] = relative
+        return relative
+
+    def visit(value: Any) -> None:
+        if isinstance(value, dict):
+            for key, item in list(value.items()):
+                if isinstance(item, str):
+                    item = _IMG_TAG_RE.sub(lambda m: f'<img src="{rewrite(m.group(1))}" />' if rewrite(m.group(1)) else "", item)
+                    item = _MD_IMAGE_RE.sub(lambda m: f"{m.group(1)}{rewrite(m.group(2))}{m.group(3)}" if rewrite(m.group(2)) else "", item)
+                    value[key] = item
+                else:
+                    visit(item)
+        elif isinstance(value, list):
+            for item in value:
+                visit(item)
+
+    visit(sections)
+    return copied
+
+
+def _upload_oss(images: dict[str, str], result_dir: Path, run_id: str, settings: dict[str, Any] | None = None) -> dict[str, str]:
+    options = _oss_options(settings)
+    if not options:
+        raise ValueError("OSS storage is not configured.")
+    from .oss import OssConfig, _minio_client, _public_url
+
+    cfg = OssConfig(
+        endpoint=str(options["oss_endpoint"]), access_key=str(options["oss_access_key"]),
+        secret_key=str(options["oss_secret_key"]), bucket=str(options["oss_bucket"]),
+        region=options.get("oss_region"), prefix=str(options.get("oss_prefix") or ""),
+        use_ssl=bool(options.get("oss_use_ssl")), public_base_url=options.get("oss_public_base_url"),
+    )
+    client = _minio_client(cfg)
+    if not client.bucket_exists(cfg.bucket):
+        client.make_bucket(cfg.bucket, location=cfg.region)
+    urls: dict[str, str] = {}
+    for relative in images.values():
+        path = result_dir / relative
+        key = "/".join(part for part in (cfg.prefix.strip("/"), "web-results", run_id, relative) if part)
+        content_type = "image/jpeg" if path.suffix in {".jpg", ".jpeg"} else "image/png"
+        client.fput_object(cfg.bucket, key, str(path), content_type=content_type)
+        urls[relative] = _public_url(cfg, key)
+    return urls
+
+
+def _replace_refs(value: Any, url_map: dict[str, str], base: str) -> None:
+    if isinstance(value, dict):
+        for key, item in list(value.items()):
+            if isinstance(item, str):
+                def target(src: str) -> str:
+                    return url_map.get(src, f"{base}{src}") if src.startswith("images/") else src
+                item = _IMG_TAG_RE.sub(lambda m: f'<img src="{target(m.group(1))}" />', item)
+                item = _MD_IMAGE_RE.sub(lambda m: f"{m.group(1)}{target(m.group(2))}{m.group(3)}", item)
+                value[key] = item
+            else:
+                _replace_refs(item, url_map, base)
+    elif isinstance(value, list):
+        for item in value:
+            _replace_refs(item, url_map, base)
 
 
 @app.get("/")
-async def home() -> FileResponse:
-    return FileResponse(Path(__file__).with_name("web") / "index.html", media_type="text/html")
+async def home() -> Response:
+    dist_index = Path(__file__).with_name("web") / "dist" / "index.html"
+    if dist_index.is_file():
+        return FileResponse(dist_index, media_type="text/html")
+    return Response(
+        "Web UI is not built. Run npm install and npm run build in frontend/.",
+        status_code=503, media_type="text/plain; charset=utf-8",
+    )
 
 
-@app.post("/api/export-markdown")
-async def export_markdown(
+@app.get("/api/config")
+def get_config() -> dict[str, bool]:
+    try:
+        return {"oss_available": _oss_available(get_settings())}
+    except SettingsError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/settings")
+def read_web_settings() -> dict[str, Any]:
+    try:
+        return public_settings(get_settings())
+    except SettingsError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.put("/api/settings")
+def write_web_settings(payload: Any = Body(...)) -> dict[str, Any]:
+    try:
+        values = update_settings(payload)
+    except SettingsError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return public_settings(values)
+
+
+@app.get("/api/ocr-status")
+async def ocr_status() -> dict[str, Any]:
+    try:
+        values = get_settings()
+    except SettingsError:
+        unknown = {"state": "unknown", "detail": "无法读取 OCR 服务设置。"}
+        return {"toc": unknown, "page": unknown}
+    from .web_health import check_ocr_status
+
+    try:
+        status = await check_ocr_status(values)
+    except Exception:  # noqa: BLE001
+        unknown = {"state": "unknown", "detail": "无法检查 OCR 服务状态。"}
+        return {"toc": unknown, "page": unknown}
+    allowed = {"online", "offline", "unconfigured", "unknown"}
+    result: dict[str, Any] = {}
+    for key in ("toc", "page"):
+        entry = status.get(key) if isinstance(status, dict) else None
+        state = entry.get("state") if isinstance(entry, dict) else None
+        detail = entry.get("detail") if isinstance(entry, dict) else None
+        if state not in allowed:
+            state = "unknown"
+        safe_detail = detail if isinstance(detail, str) else "无法检查 OCR 服务状态。"
+        for secret in (values.get("toc_api_key"), values.get("vl_rec_api_key")):
+            if isinstance(secret, str) and secret:
+                safe_detail = safe_detail.replace(secret, "[hidden]")
+        result[key] = {"state": state, "detail": safe_detail}
+    return result
+
+
+@app.post("/api/extract")
+async def extract(
     files: Annotated[list[UploadFile], File()],
     doc_type: Annotated[str, Form()] = "textbook",
-) -> Response:
+    use_oss: Annotated[bool, Form()] = False,
+) -> dict[str, Any]:
+    try:
+        settings = get_settings()
+    except SettingsError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
     if doc_type not in {"textbook", "exercise_book", "exampaper"}:
         raise HTTPException(status_code=422, detail="Choose a supported document type.")
+    if use_oss and not _oss_available(settings):
+        raise HTTPException(status_code=422, detail="OSS storage is not configured.")
     if not files or len(files) > _MAX_FILES:
         raise HTTPException(status_code=413, detail=f"Upload between 1 and {_MAX_FILES} files.")
     suffixes = [Path(upload.filename or "").suffix.lower() for upload in files]
@@ -92,6 +330,8 @@ async def export_markdown(
         raise HTTPException(status_code=415, detail="Upload a PDF or supported image files.")
 
     document_name = Path(files[0].filename or "Exercise collection").stem
+    run_id = uuid.uuid4().hex
+    result_dir = _results_root() / run_id
     try:
         with tempfile.TemporaryDirectory(prefix="exercise-extractor-web-") as directory:
             paths: list[str] = []
@@ -105,26 +345,99 @@ async def export_markdown(
                 path.write_bytes(data)
                 paths.append(str(path))
                 await upload.close()
-            sections = await run_in_threadpool(_run_extraction, paths, document_name, doc_type)
-        if not any(section.get("exercises") for section in sections):
-            raise HTTPException(
-                status_code=422,
-                detail="No exercises found. Check the document type and uploaded content.",
+            sections, cache_root = await run_in_threadpool(
+                _run_extraction, paths, document_name, doc_type, settings
             )
-        markdown = await run_in_threadpool(build_collection_markdown, sections, document_name)
+        if not any(section.get("exercises") for section in sections):
+            raise HTTPException(status_code=422, detail="No exercises found. Check the document type and uploaded content.")
+        result_dir.mkdir(parents=True, exist_ok=False)
+        local_sections = match_collection_answers(copy.deepcopy(sections))
+        copied = _prepare_images(local_sections, cache_root, result_dir)
+        markdown = build_collection_markdown(local_sections, document_name, match_answers_enabled=False)
+        (result_dir / "collection.md").write_text(markdown, encoding="utf-8")
+        archive_path = result_dir / "collection.zip"
+        with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.write(result_dir / "collection.md", "collection.md")
+            archive.writestr("collection.json", json.dumps(local_sections, ensure_ascii=False, indent=2) + "\n")
+            archive.writestr("images/", "")
+            for relative in sorted(set(copied.values())):
+                archive.write(result_dir / relative, relative)
+        storage = "local"
+        response_sections = copy.deepcopy(local_sections)
+        url_map: dict[str, str] = {}
+        if use_oss:
+            url_map = await run_in_threadpool(
+                _upload_oss, copied, result_dir, run_id, settings
+            )
+            storage = "oss"
+        _replace_refs(response_sections, url_map, f"/api/results/{run_id}/")
     except HTTPException:
+        shutil.rmtree(result_dir, ignore_errors=True)
         raise
-    except (TypeError, ValueError) as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except (TypeError, ValueError):
+        shutil.rmtree(result_dir, ignore_errors=True)
+        raise HTTPException(status_code=422, detail="Extraction settings or source data are invalid.") from None
     except Exception as exc:  # noqa: BLE001
+        shutil.rmtree(result_dir, ignore_errors=True)
         raise HTTPException(status_code=502, detail="Document extraction failed.") from exc
 
-    filename = _safe_name(document_name) + ".md"
-    return Response(
-        content=markdown,
-        media_type="text/markdown; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
+    return {
+        "sections": response_sections,
+        "image_base_url": f"/api/results/{run_id}/",
+        "download_url": f"/api/results/{run_id}/download",
+        "storage": storage,
+    }
+
+
+@app.get("/api/results/{run_id}/download")
+async def download_result(run_id: str) -> FileResponse:
+    if not re.fullmatch(r"[0-9a-f]{32}", run_id):
+        raise HTTPException(status_code=404, detail="Result not found.")
+    path = _results_root() / run_id / "collection.zip"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Result not found.")
+    return FileResponse(path, media_type="application/zip", filename="exercise-collection.zip")
+
+
+@app.get("/api/results/{run_id}/{asset_path:path}")
+async def result_asset(run_id: str, asset_path: str) -> FileResponse:
+    if not re.fullmatch(r"[0-9a-f]{32}", run_id):
+        raise HTTPException(status_code=404, detail="Result not found.")
+    relative = PurePosixPath(unquote(asset_path))
+    root = (_results_root() / run_id).resolve()
+    target = (root / Path(*relative.parts)).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Asset not found.") from exc
+    if not target.is_file() or target.suffix.lower() not in _ALLOWED_IMAGES:
+        raise HTTPException(status_code=404, detail="Asset not found.")
+    return FileResponse(target)
+
+
+@app.post("/api/export-markdown")
+async def export_markdown(
+    files: Annotated[list[UploadFile], File()],
+    doc_type: Annotated[str, Form()] = "textbook",
+) -> Response:
+    """Compatibility endpoint retained for clients of the original Markdown API."""
+    result = await extract(files, doc_type, _oss_available())
+    result_dir = _results_root() / Path(result["download_url"]).parts[-2]
+    from .web_export import _validate_durable_images
+    try:
+        markdown = build_collection_markdown(
+            result["sections"], Path(files[0].filename or "collection").stem,
+            match_answers_enabled=False,
+        )
+        _validate_durable_images(markdown)
+    except ValueError as exc:
+        shutil.rmtree(result_dir, ignore_errors=True)
+        raise HTTPException(
+            status_code=422,
+            detail="Markdown export with images requires configured public OSS image storage.",
+        ) from exc
+    return Response(content=markdown, media_type="text/markdown; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{_safe_name(Path(files[0].filename or "collection").stem)}.md"'})
 
 
 def main() -> None:

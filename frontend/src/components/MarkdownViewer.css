@@ -1,0 +1,115 @@
+.markdown-viewer {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  color: #252a31;
+  font-size: 15px;
+  line-height: 1.75;
+}
+
+.markdown-exercise-card {
+  position: relative;
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  text-align: left;
+}
+
+.markdown-exercise-card.is-page-linked {
+  cursor: pointer;
+}
+
+.markdown-exercise-card.is-page-linked:hover,
+.markdown-exercise-card.is-page-linked:focus-visible {
+  border-color: #d9e2f0;
+  background: rgba(231, 240, 252, 0.65);
+  outline: none;
+}
+
+.markdown-exercise-pages {
+  position: absolute;
+  top: 0;
+  right: 10px;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  transform: translateY(-50%);
+}
+
+.markdown-exercise-page {
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: #edf4fc;
+  color: #336698;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.markdown-exercise-page:hover,
+.markdown-exercise-page:focus-visible { background: #dcecff; }
+
+.markdown-viewer-content {
+  min-width: 0;
+  padding: 16px 20px 32px;
+  overflow-wrap: anywhere;
+}
+
+.markdown-viewer-content > :first-child { margin-top: 0; }
+.markdown-exercise-body > :first-child { margin-top: 0; }
+.markdown-exercise-body > :last-child { margin-bottom: 0; }
+.markdown-viewer-content h1,
+.markdown-viewer-content h2,
+.markdown-viewer-content h3,
+.markdown-viewer-content h4 { line-height: 1.4; }
+
+.markdown-viewer-content h2 {
+  padding-bottom: 6px;
+  border-bottom: 1px solid #e2e4e8;
+  font-size: 18px;
+}
+
+.markdown-viewer-content table {
+  border-collapse: collapse;
+}
+
+.markdown-viewer-content th,
+.markdown-viewer-content td {
+  padding: 5px 9px;
+  border: 1px solid #d0d7de;
+}
+
+.markdown-viewer-content img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 10px auto;
+  object-fit: contain;
+}
+
+.markdown-viewer-content pre {
+  overflow-x: auto;
+  padding: 12px;
+  border-radius: 6px;
+  background: #f5f7fa;
+}
+
+.markdown-viewer-content blockquote {
+  margin-left: 0;
+  padding-left: 14px;
+  border-left: 3px solid #d8e4f1;
+  color: #5e6875;
+}
+
+.markdown-viewer-content .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 3px 0;
+}
+
+@media (max-width: 760px) {
+  .markdown-viewer-content { padding: 14px 12px 24px; }
+  .markdown-exercise-card { padding: 10px 9px; }
+}

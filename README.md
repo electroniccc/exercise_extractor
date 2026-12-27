@@ -192,7 +192,38 @@ heading and answer matching. This also applies to answer-section titles.
 ### 独立 Web UI
 
 使用安装了 `.[web,extraction]` 的 Python 环境运行；页面默认位于
-<http://127.0.0.1:8765>。上传 PDF 或图片后下载整份 Markdown。
+<http://127.0.0.1:8765>。前端源码在 `frontend/`，在该目录运行
+`npm install && npm run build` 生成由 FastAPI 托管的 `exercise_extractor/web/dist/`。
+未生成前端构建产物时，首页会提示构建命令。
+
+页面支持左右分栏预览、选择本地存储或 OSS，并下载包含 Markdown、JSON 和图片
+目录的 ZIP。默认存放在 `.exercise_extractor_web_results/`；用
+`EXERCISE_EXTRACTOR_WEB_RESULTS_DIR` 可配置持久目录。OSS 需配置下列四项后，
+页面才会开放 OSS 选项。右上角设置可填写目录识别服务、正文 OCR 服务和 OSS
+连接；也会定时检查目录/正文模型的可用状态。设置默认从现有环境变量读取，可在
+界面中覆盖。秘钥只保存在本机设置文件，不会出现在读取设置的响应中；默认文件为
+`.exercise_extractor_web_settings.json`，可用 `EXERCISE_EXTRACTOR_WEB_SETTINGS_FILE`
+指定位置，文件以当前服务用户权限 `0600` 原子写入。修改服务地址时，旧服务的
+秘钥会清空；若要用于新地址，请重新输入秘钥。服务地址不接受带凭据的 URL 或
+query 参数。
+
+REST 设置接口：`GET /api/settings` 返回非秘钥值、各秘钥是否已设置及 OSS 可用
+状态；`PUT /api/settings` 接收扁平 JSON 局部更新，省略字段保留旧值，秘钥传空串
+清除。`GET /api/ocr-status` 返回目录和正文 OCR 的 `online`、`offline`、
+`unconfigured` 或 `unknown` 状态。旧 `GET /api/config` 继续返回 OSS 可用状态。
+
+OSS 四项环境配置仍可用：
+
+```bash
+EXERCISE_EXTRACTOR_OSS_ENDPOINT=127.0.0.1:9000
+EXERCISE_EXTRACTOR_OSS_ACCESS_KEY=minioadmin
+EXERCISE_EXTRACTOR_OSS_SECRET_KEY=minioadmin
+EXERCISE_EXTRACTOR_OSS_BUCKET=exercises
+```
+
+本地预览图片来自本次输入 hash 对应的 READY OCR 缓存页，并保存在结果目录；
+ZIP 内图片使用 `images/` 相对路径。OSS 预览使用配置的公开图片 URL，ZIP 仍使用
+本地图片副本和相对路径。
 本地 PaddleOCR-VL 1.8 服务可这样配置（版面分析使用 CPU ONNX）：
 
 ```bash
@@ -205,4 +236,5 @@ python -m exercise_extractor.web_app
 ```
 
 不设置 OCR 地址和模型名时沿用公共 API 默认值。教材 PDF 的目录识别仍需
-配置目录模型服务；含图片的 Markdown 导出需配置公开可访问的 OSS 图片地址。
+配置目录模型服务。旧版 `/api/export-markdown` 接口继续提供，但带图 Markdown
+仍要求图片已有公开可访问的 OSS URL。

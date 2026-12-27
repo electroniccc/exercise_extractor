@@ -1,0 +1,436 @@
+@import "./components/ExtractionWorkspace.css";
+@import "./components/UploadPanel.css";
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+* {
+  box-sizing: border-box;
+}
+body {
+  min-width: 620px;
+  overflow: hidden;
+  color: #1f2328;
+  background: #fff;
+  font-family: Inter, "Noto Sans SC", "Microsoft YaHei", sans-serif;
+}
+button,
+input,
+select {
+  font: inherit;
+}
+.app,
+.main-pane {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+.main-pane {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.right-section-toolbar {
+  display: flex;
+  min-width: 0;
+  height: 34px;
+  align-items: center;
+  gap: 6px;
+  border-bottom: 1px solid #e2e4e8;
+  background: #fff;
+}
+.right-section-toolbar .section-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 33px;
+}
+.ocr-status-group {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px;
+  white-space: nowrap;
+}
+.ocr-status-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #57606a;
+  font-size: 10px;
+  cursor: help;
+}
+.ocr-status-dot {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 8px;
+  border-radius: 50%;
+  background: #8c959f;
+}
+.ocr-status-dot.online {
+  background: #2da44e;
+  box-shadow: 0 0 0 2px #2da44e24;
+}
+.ocr-status-dot.offline {
+  background: #cf222e;
+  box-shadow: 0 0 0 2px #cf222e24;
+}
+.ocr-status-dot.unconfigured,
+.ocr-status-dot.unknown {
+  background: #8c959f;
+}
+.settings-open-button {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  color: #57606a;
+}
+.settings-open-button:hover {
+  color: #0969da !important;
+  background: #f6f8fa !important;
+}
+.result-toolbar-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  margin-right: 7px;
+}
+.result-view-toggle {
+  display: flex;
+  padding: 2px;
+  border: 1px solid #d0d7de;
+  border-radius: 5px;
+  background: #f6f8fa;
+}
+.result-view-toggle button {
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: #57606a;
+  font-size: 11px;
+  cursor: pointer;
+}
+.result-view-toggle button.active {
+  background: #fff;
+  color: #1f2328;
+  box-shadow: 0 1px 2px #1f23281a;
+}
+.result-download {
+  flex: 0 0 auto;
+}
+.right-bottom > .markdown-viewer {
+  height: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+.right-bottom > .markdown-viewer .markdown-viewer-content {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+.markdown-source-view {
+  min-width: 0;
+  height: 100%;
+  flex: 1 1 auto;
+  margin: 0;
+  padding: 12px 16px;
+  overflow: auto;
+  color: #24292f;
+  background: #fff;
+  font:
+    13px/1.6 ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.extract-empty-hint {
+  position: absolute;
+  right: 10px;
+  bottom: 12px;
+  left: 10px;
+  color: #8c959f;
+  font-size: 12px;
+  text-align: center;
+  pointer-events: none;
+}
+.extract-running {
+  position: absolute;
+  right: 0;
+  bottom: 10px;
+  left: 0;
+  display: block;
+  color: #57606a;
+  font-size: 11px;
+  text-align: center;
+  pointer-events: none;
+}
+.extract-error {
+  position: absolute;
+  z-index: 5;
+  top: 8px;
+  right: 10px;
+  left: 10px;
+}
+.oss-control {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  color: #57606a;
+  font-size: 12px;
+}
+.oss-control.is-disabled {
+  color: #8c959f;
+}
+.oss-control small {
+  color: #8c959f;
+  font-size: 10px;
+}
+.extract-preview-actions .oss-control {
+  max-width: 240px;
+  pointer-events: auto;
+}
+.extract-preview-actions .extract-action-hint {
+  margin-top: -4px;
+}
+.settings-modal-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 8px;
+  color: #57606a;
+  font-size: 12px;
+}
+.settings-modal-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 6px;
+}
+.settings-status-summary {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 12px;
+}
+.settings-status {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  color: #57606a;
+  font-size: 11px;
+  line-height: 1.45;
+}
+.settings-status em {
+  max-width: min(320px, 100%);
+  color: #8c959f;
+  font-size: 10px;
+  font-style: normal;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.settings-status-summary > small {
+  flex-basis: 100%;
+  color: #8c959f;
+  font-size: 10px;
+}
+.settings-modal-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 6px;
+}
+.service-settings-form .ant-tabs-content-holder {
+  min-height: 255px;
+}
+.settings-fields-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 16px;
+  padding-top: 8px;
+}
+.settings-fields-grid .ant-form-item {
+  min-width: 0;
+  margin-bottom: 14px;
+}
+.settings-fields-grid .ant-form-item-label {
+  padding-bottom: 3px;
+}
+.settings-fields-grid .ant-form-item-label > label {
+  height: auto;
+  color: #57606a;
+  font-size: 12px;
+}
+.settings-fields-grid .ant-form-item-extra {
+  min-height: 0;
+  margin-top: 2px;
+  color: #8c959f;
+  font-size: 10px;
+}
+.settings-secret-field {
+  min-width: 0;
+}
+.settings-clear-secret {
+  margin: -10px 0 14px;
+  color: #cf222e;
+  font-size: 11px;
+}
+.settings-error {
+  margin-bottom: 10px;
+}
+.settings-footer {
+  display: flex;
+  min-height: 32px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  text-align: left;
+}
+.settings-footer > div {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 8px;
+}
+.settings-footer-hint {
+  max-width: 360px;
+  color: #8c959f;
+  font-size: 10px;
+}
+.settings-saved {
+  color: #1a7f37;
+  font-size: 11px;
+}
+.service-settings-modal .ant-modal-body {
+  max-height: calc(100dvh - 190px);
+  overflow: auto;
+}
+.upload-panel-error {
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  border-top: 1px solid #ffccc7;
+  background: #fff2f0;
+  color: #cf1322;
+  font-size: 12px;
+}
+.upload-image-remove {
+  position: absolute;
+  z-index: 2;
+  top: 8px;
+  right: 8px;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 4px;
+  background: #fff;
+  color: #57606a;
+  cursor: pointer;
+}
+.upload-image-remove:hover {
+  color: #cf1322;
+}
+.uploaded-image-source {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+}
+.uploaded-image-source .upload-image-preview-scroll {
+  flex: 1 1 auto;
+}
+@media (max-width: 760px) {
+  body {
+    min-width: 0;
+  }
+  .extract-workspace {
+    flex-direction: column;
+    overflow: auto;
+  }
+  .left-pane {
+    width: 100% !important;
+    min-height: 42vh;
+    max-height: 58vh;
+    flex: 0 0 42vh !important;
+  }
+  .extract-pane-resizer {
+    display: none;
+  }
+  .right-pane {
+    min-width: 0;
+    min-height: 340px;
+    flex: 1 0 42vh;
+  }
+  .right-section-toolbar {
+    gap: 2px;
+  }
+  .ocr-status-group {
+    gap: 5px;
+    padding-inline: 2px;
+  }
+  .ocr-status-item {
+    gap: 3px;
+    font-size: 9px;
+  }
+  .ocr-status-dot {
+    width: 7px;
+    height: 7px;
+    flex-basis: 7px;
+  }
+  .result-toolbar-actions {
+    gap: 3px;
+    margin-right: 3px;
+  }
+  .result-view-toggle button {
+    padding-inline: 5px;
+  }
+  .result-download {
+    padding-inline: 6px;
+  }
+  .extract-preview-actions {
+    max-width: calc(100vw - 24px);
+  }
+  .settings-fields-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .service-settings-form .ant-tabs-content-holder {
+    min-height: 0;
+  }
+  .service-settings-modal .ant-modal-body {
+    max-height: calc(100dvh - 300px);
+  }
+  .settings-footer {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .settings-footer > div {
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .settings-modal-tools {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .settings-status-summary {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .settings-status em {
+    max-width: min(260px, calc(100vw - 130px));
+  }
+  .settings-modal-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}

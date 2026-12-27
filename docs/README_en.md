@@ -173,6 +173,25 @@ python -m pip install -e ".[web,extraction]"
 python -m exercise_extractor.web_app
 ```
 
-The app binds to `127.0.0.1:8765`. Upload one PDF or a group of page images, choose the document type, and download one complete Markdown collection. Open the resulting `.md` file in Praxfect's collection writer. OCR uses the model, PaddleOCR-VL, and table-of-contents settings documented above.
+The app binds to `127.0.0.1:8765`. Upload one PDF or a group of page images, choose the document type, preview the extracted sections, and download an offline ZIP. OCR uses the model, PaddleOCR-VL, and table-of-contents settings documented above.
 
-When OCR output contains images, configure permanent image storage with `EXERCISE_EXTRACTOR_OSS_ENDPOINT`, `EXERCISE_EXTRACTOR_OSS_ACCESS_KEY`, `EXERCISE_EXTRACTOR_OSS_SECRET_KEY`, and `EXERCISE_EXTRACTOR_OSS_BUCKET`. Optional settings are `EXERCISE_EXTRACTOR_OSS_REGION`, `EXERCISE_EXTRACTOR_OSS_PREFIX`, `EXERCISE_EXTRACTOR_OSS_USE_SSL`, and `EXERCISE_EXTRACTOR_OSS_PUBLIC_BASE_URL`. Markdown export rejects local cache paths and expiring image URLs so they are not saved into Praxfect collections.
+Build the frontend first from the repository's `frontend/` directory with
+`npm install && npm run build`. FastAPI serves the resulting `exercise_extractor/web/dist/`
+assets. If the build output is missing, the home page shows the build command.
+The UI has side-by-side preview and local/OSS storage selection. Downloads are ZIP
+files containing `collection.md`, `collection.json`, and an `images/` directory.
+Local results persist under `.exercise_extractor_web_results/` by default; set
+`EXERCISE_EXTRACTOR_WEB_RESULTS_DIR` to choose another directory.
+
+OSS storage is available only when `EXERCISE_EXTRACTOR_OSS_ENDPOINT`, `EXERCISE_EXTRACTOR_OSS_ACCESS_KEY`, `EXERCISE_EXTRACTOR_OSS_SECRET_KEY`, and `EXERCISE_EXTRACTOR_OSS_BUCKET` are all configured. Optional settings are `EXERCISE_EXTRACTOR_OSS_REGION`, `EXERCISE_EXTRACTOR_OSS_PREFIX`, `EXERCISE_EXTRACTOR_OSS_USE_SSL`, and `EXERCISE_EXTRACTOR_OSS_PUBLIC_BASE_URL`. The `/api/extract` endpoint returns public sections, preview image base URL, ZIP URL, and storage mode; `/api/export-markdown` remains available for older clients.
+
+The settings dialog can override TOC OCR, page OCR, and OSS values. Defaults come
+from the existing environment variables. `GET /api/settings` returns non-secret
+values and booleans showing whether each secret is set; `PUT /api/settings` accepts
+flat partial updates, where an empty secret clears it. Settings are stored in
+`.exercise_extractor_web_settings.json` with owner-only `0600` permissions using an
+atomic write. Set `EXERCISE_EXTRACTOR_WEB_SETTINGS_FILE` to choose another path.
+Changing a service endpoint clears its old key unless a new key is included in the
+same update. `GET /api/ocr-status` reports `online`, `offline`, `unconfigured`, or
+`unknown` for TOC and page OCR separately. Service URLs reject credentials and
+query parameters.

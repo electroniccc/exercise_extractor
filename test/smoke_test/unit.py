@@ -1515,7 +1515,15 @@ def test_api_contract() -> None:
         ),
     )
     check(
-        "API 不再暴露独立 toc engine/device 参数",
+        "API 暴露目录 OCR 专用 engine/device 参数",
+        "toc_ocr_device" in params and "toc_ocr_engine" in params,
+    )
+    check(
+        "新增目录 OCR 参数不改变旧位置参数顺序",
+        list(params)[-2:] == ["toc_ocr_engine", "toc_ocr_device"],
+    )
+    check(
+        "API 不暴露旧 toc_device/toc_engine 别名",
         "toc_device" not in params and "toc_engine" not in params,
     )
     check("API 不再要求 source_type", "source_type" not in params)
@@ -3474,8 +3482,18 @@ def test_cli_engine_device_args() -> None:
         "ocr_engine": "paddle",
     })()
     check(
-        "toc_forge OCR 参数跟随 exercise_extractor",
+        "toc_forge OCR 参数默认跟随 exercise_extractor",
         _toc_ocr_kwargs(synced) == {"device": "gpu", "engine": "paddle"},
+    )
+    independent = type("Args", (), {
+        "ocr_device": "gpu",
+        "ocr_engine": "paddle",
+        "toc_ocr_device": "cpu",
+        "toc_ocr_engine": "onnxruntime",
+    })()
+    check(
+        "toc_forge OCR 参数可独立覆盖",
+        _toc_ocr_kwargs(independent) == {"device": "cpu", "engine": "onnxruntime"},
     )
     from exercise_extractor.ocr import _toc_llm_config
 
@@ -3488,6 +3506,39 @@ def test_cli_engine_device_args() -> None:
         "toc_forge vLLM 配置可覆盖",
         _toc_llm_config(toc_args)
         == ("test-model", "https://example.test/v1", "test-key"),
+    )
+    empty_toc_args = type("Args", (), {
+        "toc_vllm_name": "test-model",
+        "toc_api_base_url": "",
+        "toc_api_key": "user-supplied-secret",
+    })()
+    with mock.patch.dict(
+        os.environ,
+        {
+            "TOC_FORGE_API_BASE_URL": "https://env.example/v1",
+            "TOC_FORGE_API_KEY": "env-secret",
+            "OPENAI_API_KEY": "openai-secret",
+        },
+        clear=False,
+    ):
+        disabled_config = _toc_llm_config(empty_toc_args)
+    check(
+        "显式空目录 OCR 配置不会回退到环境变量",
+        disabled_config[1] is None
+        and disabled_config[2] == "exercise-extractor-no-api-key"
+        and "secret" not in disabled_config[2],
+    )
+    empty_key_args = type("Args", (), {
+        "toc_vllm_name": "test-model",
+        "toc_api_base_url": "https://custom.example/v1",
+        "toc_api_key": "",
+    })()
+    with mock.patch.dict(os.environ, {"TOC_FORGE_API_KEY": "env-secret"}, clear=False):
+        empty_key_config = _toc_llm_config(empty_key_args)
+    check(
+        "显式空目录 key 不会泄漏环境变量密钥",
+        empty_key_config[1] == "https://custom.example/v1"
+        and empty_key_config[2] == "exercise-extractor-no-api-key",
     )
 
 
@@ -3557,12 +3608,16 @@ def test_vl_rec_api_key_configuration() -> None:
                 "/tmp/x.pdf",
                 model_dir="/tmp/models",
                 vl_rec_api_key="api-test-key",
+                toc_ocr_engine="onnxruntime",
+                toc_ocr_device="cpu",
                 document_name="Original filename",
             )
         )
     check(
         "公共 PDF API 将 API key 与原始文件名传入 OCR 配置",
         captured.get("vl_rec_api_key") == "api-test-key"
+        and captured.get("toc_ocr_engine") == "onnxruntime"
+        and captured.get("toc_ocr_device") == "cpu"
         and captured.get("document_name") == "Original filename",
     )
 

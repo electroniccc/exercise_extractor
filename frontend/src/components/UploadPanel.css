@@ -1,0 +1,97 @@
+.collection-error {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: #cf222e;
+}
+
+.upload-panel:focus { outline: none; }
+.upload-panel-workspace {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  text-align: left;
+}
+.upload-panel-workspace > .pdf-viewer { width: 100%; min-width: 0; }
+.upload-markdown-preview-heading, .markdown-source-heading { flex: 0 0 auto; padding: 8px 12px; border-bottom: 1px solid #e2e4e8; color: #57606a; font-size: 13px; }
+.upload-markdown-preview { flex: 1 1 auto; width: 100%; min-height: 0; border: 0; background: #fff; }
+.markdown-source-pane { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+.markdown-source-content { flex: 1 1 auto; min-height: 0; margin: 0; padding: 16px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+.upload-extraction-toolbar {
+  display: flex;
+  flex: 0 0 34px;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px;
+  border-bottom: 1px solid #e2e4e8;
+  background: #fff;
+}
+.main-pane .upload-extraction-toolbar { padding-left: 48px; }
+.upload-extraction-heading { min-width: 0; overflow: hidden; color: #57606a; font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+.upload-toolbar-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 5px; }
+.upload-type-select { width: 104px; text-align: left; }
+.upload-workspace-controls { flex: 0 0 25px; justify-content: space-between; }
+.upload-image-zoom-controls { display: flex; align-items: center; gap: 2px; }
+.upload-image-zoom-value { min-width: 38px; text-align: center; }
+.upload-pdf-menu-trigger { display: inline-flex; max-width: clamp(120px, 16vw, 200px); align-items: center; gap: 6px; }
+.upload-pdf-menu-current { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upload-pdf-menu-trigger .anticon-down { font-size: 10px; }
+.upload-pdf-menu .ant-popover-inner { width: min(340px, calc(100vw - 32px)); }
+.upload-pdf-menu .ant-popover-inner-content { padding: 5px; }
+.upload-pdf-menu-content { display: flex; flex-direction: column; gap: 2px; }
+.upload-pdf-menu-item { display: flex; min-width: 0; align-items: center; gap: 8px; padding: 5px 6px; border-radius: 5px; cursor: pointer; }
+.upload-pdf-menu-item:hover, .upload-pdf-menu-item.active { background: #f1f6fb; }
+.upload-pdf-menu-select { display: flex; flex: 1; min-width: 0; align-items: center; gap: 8px; padding: 0; border: 0; background: transparent; text-align: left; }
+.upload-pdf-menu-select:hover:not(:disabled) { background: transparent; }
+.upload-pdf-menu-select:focus-visible, .upload-pdf-menu-remove:focus-visible { outline: 2px solid #80b7e8; outline-offset: 1px; }
+.upload-pdf-menu-icon { flex: 0 0 auto; color: #c94c4c; }
+.upload-pdf-menu-filename { flex: 1; min-width: 0; overflow: hidden; color: #24292f; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.upload-pdf-menu-remove { display: grid; flex: 0 0 23px; place-items: center; width: 23px; height: 23px; padding: 0; border: 0; border-radius: 4px; background: transparent; color: #8c959f; font-size: 17px; line-height: 1; }
+.upload-pdf-menu-remove:hover:not(:disabled) { background: #ffebe9; color: #cf222e; }
+.upload-pdf-menu-upload { display: block; width: 100%; margin-top: 4px; padding-top: 4px; border-top: 1px solid #eaeef2; }
+.upload-pdf-menu-upload .ant-upload { display: block; }
+.upload-pdf-menu-upload .ant-btn { width: 100%; justify-content: flex-start; color: #0969da; }
+.upload-empty-preview {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 150px;
+  padding: 18px;
+  background: #525659;
+}
+.upload-empty-preview > .ant-upload-wrapper,
+.upload-empty-preview .ant-upload-drag {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 100%;
+}
+.upload-empty-preview .ant-upload-drag {
+  flex-direction: column;
+  justify-content: center;
+  border-color: #c8d0d8;
+  background: #f8fafc;
+}
+.upload-empty-preview .ant-upload-drag:hover { border-color: #4096ff; }
+.upload-continue { flex: 0 0 auto; width: min(220px, 100%); margin: 8px auto 18px; min-height: 36px; border: 1px dashed #9eb8d2; background: #fbfdff; }
+.upload-continue .ant-upload { padding: 7px 16px !important; }
+.upload-continue-text { margin: 0; color: #3c75a8; font-size: 12px; }
+.upload-image-preview-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 8px 18px 0; background: #525659; }
+.upload-image-page { position: relative; display: flex; justify-content: center; width: fit-content; max-width: 100%; min-height: 80px; margin: 8px auto 18px; padding: 0; background: #fff; box-shadow: 0 2px 8px rgba(0, 0, 0, .32); cursor: grab; }
+.upload-image-page:active { cursor: grabbing; }
+.upload-image-page.is-dragging { opacity: .45; }
+.upload-image-full-preview { display: block; flex: 0 0 auto; max-width: none; height: auto; }
+.upload-image-index { position: absolute; z-index: 1; top: 8px; left: 8px; display: grid; place-items: center; width: 23px; height: 23px; border-radius: 50%; background: rgba(31, 35, 40, .72); color: #fff; font-size: 11px; pointer-events: none; }
+.upload-image-context-menu { position: fixed; z-index: 1100; min-width: 120px; padding: 4px; border: 1px solid #d7e1ec; border-radius: 7px; background: #fff; box-shadow: 0 8px 24px rgba(30, 55, 80, .18); }
+.upload-image-context-menu button { display: block; width: 100%; padding: 6px 10px; border: 0; border-radius: 4px; background: transparent; color: #334155; font-size: 12px; text-align: left; cursor: pointer; }
+.upload-image-context-menu button:hover:not(:disabled) { background: #edf5fc; }
+.upload-image-context-menu button:disabled { color: #b4c0cc; cursor: not-allowed; }
+.upload-image-context-menu button.danger { color: #c0392b; }

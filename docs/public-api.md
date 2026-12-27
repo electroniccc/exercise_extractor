@@ -43,6 +43,8 @@ for section in extract_exercise(
     vl_rec_server_url="http://localhost:8080/v1",
     vl_rec_max_concurrency=4,
     vl_rec_api_model_name="PaddleOCR-VL-1.6-0.9B",
+    toc_ocr_engine="onnxruntime",  # 可选：目录页 OCR 单独使用的引擎
+    toc_ocr_device="cpu",          # 可选：None 时沿用正文 OCR 设备
 ):
     print(section["title"], len(section["exercises"]), "题")
 
@@ -67,6 +69,19 @@ sections = list(extract_exercise_from_markdown(
 参数的旧别名（后续移除）。`extract_exercise` 根据扩展名接受 PDF 或一张/多张
 图片；Markdown 通过 `extract_exercise_from_markdown(markdown, doc_type=..., document_name=...,
 title=..., path=...)` 直接切分，不需要 OCR、模型或缓存。
+
+目录 OCR 默认沿用正文的 `ocr_engine` / `ocr_device`，也可通过
+`toc_ocr_engine` / `toc_ocr_device` 单独覆盖；值为 `None` 或空字符串时沿用
+正文配置。两个参数追加在 `extract_exercise`
+参数末尾，保留既有位置参数顺序。`toc_api_base_url` 和 `toc_api_key` 为 `None`
+时读取环境变量；显式传空字符串可关闭相应回退。空 key 会使用无敏感信息的
+占位值，避免 `toc_forge` 内部再读取环境变量。
+
+Web 服务可以调用 `exercise_extractor.web_health.check_ocr_status(values)` 并发检查
+目录 OCR 与正文 OCR 的 OpenAI-compatible 服务。检查只 GET 各服务的 `/models`，
+并确认返回列表包含配置的模型，不会调用推理接口。结果分别包含 `online`、
+`offline`、`unconfigured` 或 `unknown` 状态与中文详情。传入的服务端配置映射
+可以包含 API key，但详情不会包含密钥、URL 或原始响应正文。
 
 公共接口的数据边界是严格固定的 JSON 结构：调用方只能向
 `extract_exercise`、`match_answers`、`review_basic` 传入 Python 中可直接
@@ -117,4 +132,4 @@ CLI 只审校习题节点；答案章节不再单独调用 LLM，因为习题 Ma
 开启 `--review` 时 CLI 默认输出 INFO 日志，可看到每个小节的开始/完成、模型轮次、
 SymPy 工具调用和质量警告；日志不会输出题目正文或 API key。
 
-依赖：`pymupdf`、`toc_forge`、`paddleocr`（PaddleOCRVL）、`filelock`、`pylatexenc`、`cv2`、`numpy`、`Pillow`。目录识别需要 `ALIYUN_API_KEY` 环境变量；OCR 需要本地 vllm-server（默认 8080）。
+依赖：`pymupdf`、`toc_forge`、`paddleocr`（PaddleOCRVL）、`filelock`、`pylatexenc`、`cv2`、`numpy`、`Pillow`。目录识别可通过显式参数或 `TOC_FORGE_API_BASE_URL` / `TOC_FORGE_API_KEY`（兼容 Aliyun/OpenAI 环境变量）配置 OpenAI-compatible 服务；正文 OCR 默认连接本地 vllm-server（8080）。Web 状态探测使用 `[web]` extra 中的 `httpx`。

@@ -403,6 +403,8 @@ def extract_exercise(
     analysis_workers: int | None = None,
     analysis_multiprocessing: bool = False,
     analysis_threshold_mb: int = 8,
+    toc_ocr_engine: Optional[str] = None,
+    toc_ocr_device: Optional[str] = None,
 ) -> Iterator[dict]:
     """提取 PDF 或一张/多张图片中的习题，返回公共 section 迭代器。
 
@@ -418,11 +420,16 @@ def extract_exercise(
     toc_vllm_name / toc_api_base_url / toc_api_key：目录识别 vLLM 配置；模型名
     默认使用 ``qwen3.7-flash``，地址和密钥未显式传入时分别读取
     ``TOC_FORGE_API_BASE_URL``/``ALIYUN_BASE_URL``/``OPENAI_BASE_URL`` 和
-    ``TOC_FORGE_API_KEY``/``ALIYUN_API_KEY``/``OPENAI_API_KEY``。
+    ``TOC_FORGE_API_KEY``/``ALIYUN_API_KEY``/``OPENAI_API_KEY``。显式传入空字符串
+    可关闭相应环境变量回退；空目录 API key 会使用无敏感信息的占位值，避免
+    toc_forge 内部重新读取环境变量。
+    toc_ocr_engine / toc_ocr_device：目录页 OCR 专用引擎和设备；None 时分别
+    沿用 ocr_engine / ocr_device。
     ocr_device / ocr_engine：PaddleOCR-VL 推理设备与引擎
     （如 device="gpu"/"cpu"，engine="paddle"/"onnxruntime"），
     None 时交给 paddlex 默认。
-    ocr_device / ocr_engine 同时用于 PaddleOCR-VL 和 toc_forge 的 OCR。
+    ocr_device / ocr_engine 用于正文 PaddleOCR-VL；目录 OCR 默认为这两个值，
+    也可通过 toc_ocr_engine / toc_ocr_device 分别覆盖。
     oss_*：OSS/MinIO 配置。四个必填项（endpoint/access_key/secret_key/
     bucket）齐全时启用图片上传：把 markdown 里的本地图片传到 OSS，
     src 替换为公开 URL（优先 oss_public_base_url，否则
@@ -481,6 +488,8 @@ def extract_exercise(
         toc_vllm_name=toc_vllm_name,
         toc_api_base_url=toc_api_base_url,
         toc_api_key=toc_api_key,
+        toc_ocr_engine=toc_ocr_engine,
+        toc_ocr_device=toc_ocr_device,
         ocr_device=ocr_device,
         ocr_engine=ocr_engine,
         oss_endpoint=oss_endpoint,

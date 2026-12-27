@@ -46,4 +46,27 @@ OSS/MinIO：`--oss-endpoint`、`--oss-access-key`、`--oss-secret-key`、
 
 ## 独立 UI
 
-启动命令、OCR 环境变量与依赖见[主 README 的独立 Web UI 说明](../README.md#独立-web-ui)。
+前端源码位于 `frontend/`。运行 `npm install && npm run build` 后，Vite 将产物
+写入 `exercise_extractor/web/dist/`；FastAPI 在 `/` 提供页面并托管 `/assets/`。
+未构建时访问首页会返回构建提示。启动命令、OCR 环境变量、OSS 配置与持久结果
+目录见[主 README 的独立 Web UI 说明](../README.md#独立-web-ui)。
+
+阅读视图会把 OCR 生成的单图居中 `<div>` 转为独立的 Markdown 图片段落，由预览样式居中显示。转换仅用于阅读视图。
+
+`GET /api/config` 返回 `{ "oss_available": boolean }`。`POST /api/extract`
+使用 multipart 字段 `files`（可重复）、`doc_type` 和 `use_oss`，返回公共
+`sections`、`image_base_url`、`download_url` 与 `storage`。ZIP 包含
+`collection.md`、`collection.json` 和 `images/`；图片只从本次输入 hash 对应的
+READY OCR 页缓存复制。`POST /api/export-markdown` 保留为旧客户端兼容接口。
+
+Web OCR/OSS 配置使用 `GET /api/settings` 和 `PUT /api/settings`。GET 返回
+非秘钥 `values`、`has_secret` 布尔映射和 `oss_available`；PUT 接收扁平 JSON
+局部更新，省略字段保留现值，秘钥字段传空字符串可清除。默认值读取已有环境变量，
+设置不写入进程环境。设置文件默认为 `.exercise_extractor_web_settings.json`，
+可用 `EXERCISE_EXTRACTOR_WEB_SETTINGS_FILE` 更改位置；文件以服务用户拥有的
+`0600` 权限原子写入。服务 URL 不接受 userinfo、query 或无效端口；修改正文 OCR、
+目录 OCR 或 OSS endpoint 会清空未在同一次请求重新提供的关联秘钥。
+
+`GET /api/ocr-status` 会分别检查目录识别和正文 OCR 服务的模型列表，返回
+`online`、`offline`、`unconfigured` 或 `unknown`。检查只向已配置的服务地址发送
+对应 API key，不使用 URL query 传递秘钥。

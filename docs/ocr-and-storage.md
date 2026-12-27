@@ -10,6 +10,10 @@
 
 - **OCR 后端**：默认且推荐 `vllm-server`（`vl_rec_backend="vllm-server"`，引擎模型 `PaddleOCR-VL-1.6-0.9B`）。llama.cpp + GGUF（`PaddleOCR-VL-1.6-GGUF`）曾因 GGUF 参数/并行数与客户端不匹配出现偶发 FAILED 页，已弃用；`start_llamacpp.sh` 仅作历史参考。FAILED 重试与批量缺页兜底仍保留，防任何后端偶发失败。
 
+- **目录 OCR 与正文 OCR 配置**：`extract_exercise` 的 `ocr_engine` / `ocr_device` 控制正文 PaddleOCR-VL；目录页 OCR 默认沿用它们，也可用末尾新增的 `toc_ocr_engine` / `toc_ocr_device` 单独设置。两个新参数默认为 `None`，值为空字符串时也沿用正文配置，不改变既有位置参数调用。`toc_api_base_url` / `toc_api_key` 的 `None` 表示允许从环境变量读取；显式空字符串表示关闭对应回退。空目录 API key 会被替换为无敏感信息的占位值，防止 toc_forge 再读取 `OPENAI_API_KEY`。
+
+- **OCR 服务状态探测**：`web_health.check_ocr_status(values)` 并发请求目录服务和正文 OCR 服务各自的 `/models`，验证配置的模型 ID；不执行推理，不产生推理费用。HTTP 401/403 和缺少模型标为 `offline`，不支持 `/models` 或响应无法解析标为 `unknown`，没有 URL/模型配置标为 `unconfigured`。请求超时为 3 秒，探测不跟随重定向；密钥只放在对应请求的 Authorization header 中，错误详情不会暴露 URL、密钥或响应正文。两个服务分别返回状态，其中一个失败不会影响另一个结果。
+
 - **OSS/MinIO 图片上传**：`extract_exercise` 传 `oss_endpoint/oss_access_key/oss_secret_key/oss_bucket`（四个必填）即启用：提取完成前把 `<img src="本地路径">` 的图片上传到 OSS，src 替换为公开 URL（优先 `oss_public_base_url`，否则 `http(s)://endpoint/bucket/对象键`）；对象键 = `oss_prefix` + 相对 markdown 缓存根路径（`page_N/imgs/x.jpg`，避免跨页同名覆盖）。同一图片只上传一次（按本地路径缓存 URL）。流式与整树两条管线都生效；缺任一项必填配置则完全不碰网络。**桶必须公开读**（默认 URL 直接拼 endpoint/bucket），否则匿名 GET 403、图片无法加载——`start_minio.sh` 建桶后自动设 `anonymous download`；私有桶/真实 OSS 请用 `oss_public_base_url` 指向公开网关或 CDN。
 
 ## OSS 联调（本地 MinIO）

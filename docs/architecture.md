@@ -31,9 +31,10 @@
 | `start_minio.sh` | 启动本地 MinIO docker（S3 兼容 OSS 后端）：默认 http://127.0.0.1:9000，minioadmin/minioadmin，桶 exercises 并设为公开读；环境变量可覆盖 |
 | `test/smoke_test/` | 冒烟测试模块：`common.py` 公共设施（断言计数/CLI 子进程/场景加载）、`scenarios.py` 场景测试与注册表、`unit.py` 单元断言、`runner.py` 入口；运行 `python -m test.smoke_test`。场景化测试文本统一放 `test/test_scenarios/*.txt`，每个场景一个 txt |
 | `test/test_scenarios/` | 场景化测试文本：每个场景一个 txt（近真题/旧真题/解析/文末答案/表格答案区/伪造缓存页/习题集等），smoke_test 依次扫描并按文件名分发 |
-| `exercise_extractor/web_app.py` | 独立 FastAPI 上传 UI，入口 `python -m exercise_extractor.web_app`，默认监听 127.0.0.1:8765 |
-| `exercise_extractor/web_export.py` | 将公共 section 汇总为 Markdown，校验图片地址是否可公开访问 |
-| `exercise_extractor/web/index.html` | 上传文件、选择文档类型、下载 Markdown 的页面 |
+| `exercise_extractor/web_app.py` | 独立 FastAPI 上传 UI 与结果 API，入口 `python -m exercise_extractor.web_app`，默认监听 127.0.0.1:8765 |
+| `exercise_extractor/web_export.py` | 匹配答案并将公共 section 汇总为 Markdown，校验图片引用 |
+| `frontend/` | Web UI 源码；构建产物写入 `exercise_extractor/web/dist/` 并由 FastAPI 静态托管 |
+| `/api/extract` | 上传 PDF/图片，返回公共 sections、预览图片 base URL、ZIP 下载 URL 和存储模式 |
 
 ## 主流程
 

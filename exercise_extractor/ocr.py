@@ -36,13 +36,18 @@ from .utils import fix_markdown_block_latex, image_from_page
 logger = logging.getLogger(__name__)
 
 DEFAULT_TOC_VLLM_NAME = "qwen3.7-flash"
+_TOC_API_KEY_DISABLED = "exercise-extractor-no-api-key"
 OCR_PAGE_BATCH_SIZE = 4
 
 
 def _toc_ocr_kwargs(args: argparse.Namespace) -> dict[str, str]:
-    """返回 toc_forge 的 OCR 参数，并让 --ocr-* 与其保持一致。"""
-    ocr_device = getattr(args, "ocr_device", None)
-    ocr_engine = getattr(args, "ocr_engine", None)
+    """目录 OCR 可单独配置；未指定时沿用正文 OCR 配置。"""
+    ocr_device = getattr(args, "toc_ocr_device", None)
+    if not ocr_device:
+        ocr_device = getattr(args, "ocr_device", None)
+    ocr_engine = getattr(args, "toc_ocr_engine", None)
+    if not ocr_engine:
+        ocr_engine = getattr(args, "ocr_engine", None)
     result: dict[str, str] = {}
     if ocr_device:
         result["device"] = ocr_device
@@ -52,14 +57,31 @@ def _toc_ocr_kwargs(args: argparse.Namespace) -> dict[str, str]:
 
 
 def _toc_llm_config(args: argparse.Namespace) -> tuple[str, str | None, str | None]:
-    """读取目录识别 vLLM 配置；密钥和地址默认来自环境变量。"""
+    """读取目录识别 vLLM 配置；显式空值用于关闭环境变量回退。"""
     model = getattr(args, "toc_vllm_name", None) or DEFAULT_TOC_VLLM_NAME
-    api_base_url = getattr(args, "toc_api_base_url", None) or os.environ.get(
-        "TOC_FORGE_API_BASE_URL"
-    ) or os.environ.get("ALIYUN_BASE_URL") or os.environ.get("OPENAI_BASE_URL")
-    api_key = getattr(args, "toc_api_key", None) or os.environ.get(
-        "TOC_FORGE_API_KEY"
-    ) or os.environ.get("ALIYUN_API_KEY") or os.environ.get("OPENAI_API_KEY")
+    configured_url = getattr(args, "toc_api_base_url", None)
+    if configured_url is None:
+        api_base_url = (
+            os.environ.get("TOC_FORGE_API_BASE_URL")
+            or os.environ.get("ALIYUN_BASE_URL")
+            or os.environ.get("OPENAI_BASE_URL")
+        )
+    else:
+        api_base_url = str(configured_url).strip() or None
+
+    configured_key = getattr(args, "toc_api_key", None)
+    if configured_url is not None and not str(configured_url).strip():
+        # An explicitly disabled endpoint must not leave any supplied or
+        # environment key available to downstream toc_forge defaults.
+        api_key = _TOC_API_KEY_DISABLED
+    elif configured_key is None:
+        api_key = (
+            os.environ.get("TOC_FORGE_API_KEY")
+            or os.environ.get("ALIYUN_API_KEY")
+            or os.environ.get("OPENAI_API_KEY")
+        )
+    else:
+        api_key = str(configured_key).strip() or _TOC_API_KEY_DISABLED
     return model, api_base_url, api_key
 
 
@@ -114,7 +136,7 @@ def build_sections(
     toc_engine_kwargs = _toc_ocr_kwargs(args)
     # 目录识别改用 OpenAI-compatible vLLM API（视觉模型直接读目录页图片）。
     toc_vllm_name, toc_api_base_url, toc_api_key = _toc_llm_config(args)
-    if not toc_api_key:
+    if not toc_api_key or toc_api_key == _TOC_API_KEY_DISABLED:
         logger.warning("未配置 toc_forge API key，目录识别 API 调用可能鉴权失败")
     if not toc_api_base_url:
         logger.warning("未配置 toc_forge API base URL，目录识别 API 调用可能失败")
