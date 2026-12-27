@@ -7,7 +7,6 @@ import {
   Input,
   InputNumber,
   Modal,
-  Select,
   Tabs,
 } from "antd";
 
@@ -242,12 +241,6 @@ export default function ServiceSettingsModal({
     </div>
   );
 
-  const deviceOptions = [
-    { label: "继承正文 OCR", value: "" },
-    { label: "CPU", value: "cpu" },
-    { label: "GPU", value: "gpu" },
-  ];
-
   return (
     <Modal
       title="OCR 与 OSS 设置"
@@ -330,9 +323,6 @@ export default function ServiceSettingsModal({
               forceRender: true,
               children: (
                 <div className="settings-fields-grid">
-                  <Field label="模型目录（与正文 OCR 共用）" name="model_dir">
-                    <Input placeholder="留空使用服务默认配置" />
-                  </Field>
                   <Field label="目录识别 API 地址" name="toc_api_base_url">
                     <Input placeholder="http://127.0.0.1:8000/v1" />
                   </Field>
@@ -340,12 +330,6 @@ export default function ServiceSettingsModal({
                     <Input placeholder="目录识别模型名称" />
                   </Field>
                   {secretInput("toc_api_key", "目录识别 API Key")}
-                  <Field label="目录 OCR 引擎" name="toc_ocr_engine">
-                    <Input placeholder="留空使用默认引擎" />
-                  </Field>
-                  <Field label="目录 OCR 设备" name="toc_ocr_device">
-                    <Select options={deviceOptions} />
-                  </Field>
                 </div>
               ),
             },
@@ -355,18 +339,6 @@ export default function ServiceSettingsModal({
               forceRender: true,
               children: (
                 <div className="settings-fields-grid">
-                  <Field label="正文 OCR 引擎" name="ocr_engine">
-                    <Input placeholder="留空使用默认引擎" />
-                  </Field>
-                  <Field label="正文 OCR 设备" name="ocr_device">
-                    <Select
-                      options={[
-                        { label: "默认", value: "" },
-                        { label: "CPU", value: "cpu" },
-                        { label: "GPU", value: "gpu" },
-                      ]}
-                    />
-                  </Field>
                   <Field label="vLLM Server 地址" name="vl_rec_server_url">
                     <Input placeholder="http://127.0.0.1:8080/v1" />
                   </Field>

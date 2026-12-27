@@ -170,6 +170,7 @@ Install the optional web dependencies and run the local extractor workspace:
 
 ```bash
 python -m pip install -e ".[web,extraction]"
+python -m pip install '../toc_forge[onnx-cpu]'
 python -m exercise_extractor.web_app
 ```
 
@@ -185,8 +186,10 @@ Local results persist under `.exercise_extractor_web_results/` by default; set
 
 OSS storage is available only when `EXERCISE_EXTRACTOR_OSS_ENDPOINT`, `EXERCISE_EXTRACTOR_OSS_ACCESS_KEY`, `EXERCISE_EXTRACTOR_OSS_SECRET_KEY`, and `EXERCISE_EXTRACTOR_OSS_BUCKET` are all configured. Optional settings are `EXERCISE_EXTRACTOR_OSS_REGION`, `EXERCISE_EXTRACTOR_OSS_PREFIX`, `EXERCISE_EXTRACTOR_OSS_USE_SSL`, and `EXERCISE_EXTRACTOR_OSS_PUBLIC_BASE_URL`. The `/api/extract` endpoint returns public sections, preview image base URL, ZIP URL, and storage mode; `/api/export-markdown` remains available for older clients.
 
-The settings dialog can override TOC OCR, page OCR, and OSS values. Defaults come
-from the existing environment variables. `GET /api/settings` returns non-secret
+The TOC OCR tab only asks for the LLM API address, model name, and key. Local OCR
+models default to ONNX Runtime on CPU, and missing models download on first use.
+The service can reuse an existing model directory configured through
+`EXERCISE_EXTRACTOR_MODEL_DIR`. `GET /api/settings` returns non-secret
 values and booleans showing whether each secret is set; `PUT /api/settings` accepts
 flat partial updates, where an empty secret clears it. Settings are stored in
 `.exercise_extractor_web_settings.json` with owner-only `0600` permissions using an

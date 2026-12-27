@@ -35,6 +35,7 @@
 | `exercise_extractor/web_export.py` | 匹配答案并将公共 section 汇总为 Markdown，校验图片引用 |
 | `frontend/` | Web UI 源码；构建产物写入 `exercise_extractor/web/dist/` 并由 FastAPI 静态托管 |
 | `/api/extract` | 上传 PDF/图片，返回公共 sections、预览图片 base URL、ZIP 下载 URL 和存储模式 |
+| `/api/extract/stream` | Web UI 使用的 multipart 上传端点，按公共提取迭代器逐节推送 SSE 预览，归档发布后发送可编辑的完整结果 |
 
 ## 主流程
 

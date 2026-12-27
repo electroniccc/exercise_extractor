@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import hashlib
 import json
@@ -12,9 +13,10 @@ import tempfile
 import uuid
 import zipfile
 from pathlib import Path, PurePosixPath
-from typing import Annotated, Any, Callable
+from typing import Annotated, Any, Callable, Iterator
 from urllib.parse import unquote, urlsplit
 
+import anyio
 from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -27,7 +29,10 @@ from .api import _prepare_source, extract_exercise, reparse_exercises
 from .ocr_cache import page_cache_is_ready
 from .utils import compute_file_hash
 from .web_settings import (
+    DEFAULT_LOCAL_OCR_DEVICE,
+    DEFAULT_LOCAL_OCR_ENGINE,
     SettingsError,
+    default_model_dir,
     get_settings,
     public_settings,
     update_settings,
@@ -98,26 +103,24 @@ def _safe_name(value: str) -> str:
     return cleaned or "exercise-collection"
 
 
-def _run_extraction(
+def _iter_extraction(
     paths: list[str], name: str, doc_type: str,
     settings: dict[str, Any] | None = None,
-) -> tuple[list[dict], Path]:
+) -> tuple[Iterator[dict], Path]:
     """Extract from original PDF/image paths using one frozen settings snapshot."""
     values = settings if settings is not None else get_settings()
     cache_dir = os.environ.get("EXERCISE_EXTRACTOR_OCR_CACHE", ".ocr_cache")
     prepared_source, _, _ = _prepare_source(paths, cache_dir)
     file_hash = compute_file_hash(prepared_source)
-    model_dir = values.get("model_dir")
-    if not isinstance(model_dir, str) or not model_dir.strip():
-        raise ValueError("请在设置中配置 model_dir 后再提取。")
+    model_dir = Path(values.get("model_dir") or default_model_dir()).expanduser()
     ocr_url = values.get("vl_rec_server_url", "")
     toc_url = values.get("toc_api_base_url", "")
     ocr_url_valid = valid_http_url(ocr_url)
     toc_url_valid = valid_http_url(toc_url)
     options = {
-        "model_dir": model_dir,
-        "ocr_engine": values.get("ocr_engine") or None,
-        "ocr_device": values.get("ocr_device") or None,
+        "model_dir": str(model_dir),
+        "ocr_engine": values.get("ocr_engine") or DEFAULT_LOCAL_OCR_ENGINE,
+        "ocr_device": values.get("ocr_device") or DEFAULT_LOCAL_OCR_DEVICE,
         "vl_rec_server_url": ocr_url if ocr_url_valid else "",
         "vl_rec_api_model_name": values.get("vl_rec_api_model_name") or "",
         "vl_rec_max_concurrency": values.get("vl_rec_max_concurrency", 4),
@@ -127,19 +130,26 @@ def _run_extraction(
         "toc_api_base_url": toc_url if toc_url_valid else "",
         "toc_vllm_name": values.get("toc_vllm_name") or "",
         "toc_api_key": values.get("toc_api_key", "") if toc_url_valid else "",
-        "toc_ocr_engine": values.get("toc_ocr_engine") or None,
-        "toc_ocr_device": values.get("toc_ocr_device") or None,
+        "toc_ocr_engine": values.get("toc_ocr_engine") or DEFAULT_LOCAL_OCR_ENGINE,
+        "toc_ocr_device": values.get("toc_ocr_device") or DEFAULT_LOCAL_OCR_DEVICE,
     }
     # Keep original image paths so extract_exercise can preserve image input
     # semantics; prepared_source is used only for the exact OCR cache hash.
-    sections = list(extract_exercise(
+    sections = extract_exercise(
         paths,
         doc_type=doc_type,
         document_name=name,
         ocr_cache=cache_dir,
         **options,
-    ))
+    )
     return sections, _cache_root(cache_dir, file_hash)
+
+
+def _run_extraction(
+    paths: list[str], name: str, doc_type: str, settings: dict[str, Any] | None = None,
+) -> tuple[list[dict], Path]:
+    sections, cache_root = _iter_extraction(paths, name, doc_type, settings)
+    return list(sections), cache_root
 
 
 def _local_image(src: str, cache_root: Path) -> Path | None:
@@ -170,11 +180,13 @@ def _local_image(src: str, cache_root: Path) -> Path | None:
     return candidate
 
 
-def _prepare_images(sections: list[dict[str, Any]], cache_root: Path, result_dir: Path) -> dict[str, str]:
+def _prepare_images(
+    sections: list[dict[str, Any]], cache_root: Path, result_dir: Path,
+    copied: dict[str, str] | None = None,
+) -> dict[str, str]:
     """Copy only current-input READY cache assets and rewrite refs to ZIP-safe paths."""
     image_dir = result_dir / "images"
-    image_dir.mkdir(parents=True, exist_ok=True)
-    copied: dict[str, str] = {}
+    copied = {} if copied is None else copied
 
     def rewrite(src: str) -> str:
         if src in copied:
@@ -254,7 +266,7 @@ def _result_payload(run_id: str, section_data: bytes, metadata: dict) -> dict[st
     base = f"/api/results/{run_id}/"
     sections = json.loads(section_data)
     urls = metadata.get("image_urls", {})
-    _visit_image_refs(sections, lambda src: urls.get(src, base + src) if src.startswith("images/") else src)
+    _preview_image_refs(sections, base, urls)
     return {
         "sections": sections,
         "revision": hashlib.sha256(section_data).hexdigest(),
@@ -262,6 +274,32 @@ def _result_payload(run_id: str, section_data: bytes, metadata: dict) -> dict[st
         "download_url": base + "download",
         "storage": "oss" if metadata.get("use_oss") else "local",
     }
+
+
+def _preview_image_refs(sections: list[dict], base: str, urls: dict[str, str]) -> None:
+    _visit_image_refs(sections, lambda src: urls.get(src, base + src) if src.startswith("images/") else src)
+
+
+def _finalize_extraction(
+    result_dir: Path, sections: list[dict], copied: dict[str, str],
+    document_name: str, doc_type: str, use_oss: bool, settings: dict[str, Any],
+) -> dict[str, Any]:
+    if not any(section.get("exercises") for section in sections):
+        raise HTTPException(status_code=422, detail="No exercises found. Check the document type and uploaded content.")
+    run_id = result_dir.name
+    with tempfile.TemporaryDirectory(dir=result_dir) as staged:
+        archive_path = Path(staged) / "collection.zip"
+        with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            section_data = _write_collection(archive, sections, document_name)
+            archive.writestr("images/", "")
+            for relative in sorted(set(copied.values())):
+                archive.write(result_dir / relative, relative)
+        urls = _upload_oss(copied, result_dir, run_id, settings) if use_oss else {}
+        metadata = {"doc_type": doc_type, "document_name": document_name, "use_oss": use_oss, "image_urls": urls}
+        (result_dir / "metadata.json").write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
+        payload = _result_payload(run_id, section_data, metadata)
+        os.replace(archive_path, result_dir / "collection.zip")
+    return payload
 
 
 def _collection_path(run_id: str) -> Path:
@@ -342,12 +380,9 @@ async def ocr_status() -> dict[str, Any]:
     return result
 
 
-@app.post("/api/extract")
-async def extract(
-    files: Annotated[list[UploadFile], File()],
-    doc_type: Annotated[str, Form()] = "textbook",
-    use_oss: Annotated[bool, Form()] = False,
-) -> dict[str, Any]:
+async def _stage_upload(
+    files: list[UploadFile], doc_type: str, use_oss: bool,
+) -> tuple[tempfile.TemporaryDirectory, list[str], str, dict[str, Any]]:
     try:
         settings = get_settings()
     except SettingsError as exc:
@@ -365,42 +400,45 @@ async def extract(
     if not has_pdf and any(suffix not in _ALLOWED_IMAGES for suffix in suffixes):
         raise HTTPException(status_code=415, detail="Upload a PDF or supported image files.")
 
-    document_name = Path(files[0].filename or "Exercise collection").stem
-    run_id = uuid.uuid4().hex
-    result_dir = _results_root() / run_id
+    directory = tempfile.TemporaryDirectory(prefix="exercise-extractor-web-")
+    paths: list[str] = []
+    total_bytes = 0
     try:
-        with tempfile.TemporaryDirectory(prefix="exercise-extractor-web-") as directory:
-            paths: list[str] = []
-            total_bytes = 0
-            for index, upload in enumerate(files):
-                data = await upload.read(_MAX_TOTAL_BYTES - total_bytes + 1)
-                total_bytes += len(data)
-                if total_bytes > _MAX_TOTAL_BYTES:
-                    raise HTTPException(status_code=413, detail="The total upload size exceeds 256 MiB.")
-                path = Path(directory) / f"source-{index}{suffixes[index]}"
-                path.write_bytes(data)
-                paths.append(str(path))
-                await upload.close()
-            sections, cache_root = await run_in_threadpool(
-                _run_extraction, paths, document_name, doc_type, settings
-            )
+        for index, upload in enumerate(files):
+            path = Path(directory.name) / f"source-{index}{suffixes[index]}"
+            with path.open("wb") as target:
+                while data := await upload.read(min(1024 * 1024, _MAX_TOTAL_BYTES - total_bytes + 1)):
+                    total_bytes += len(data)
+                    if total_bytes > _MAX_TOTAL_BYTES:
+                        raise HTTPException(status_code=413, detail="The total upload size exceeds 256 MiB.")
+                    target.write(data)
+            paths.append(str(path))
+            await upload.close()
+    except BaseException:
+        directory.cleanup()
+        raise
+    return directory, paths, Path(files[0].filename or "Exercise collection").stem, settings
+
+
+@app.post("/api/extract")
+async def extract(
+    files: Annotated[list[UploadFile], File()],
+    doc_type: Annotated[str, Form()] = "textbook",
+    use_oss: Annotated[bool, Form()] = False,
+) -> dict[str, Any]:
+    directory, paths, document_name, settings = await _stage_upload(files, doc_type, use_oss)
+    result_dir = _results_root() / uuid.uuid4().hex
+    try:
+        with directory:
+            sections, cache_root = await run_in_threadpool(_run_extraction, paths, document_name, doc_type, settings)
         if not any(section.get("exercises") for section in sections):
             raise HTTPException(status_code=422, detail="No exercises found. Check the document type and uploaded content.")
         result_dir.mkdir(parents=True, exist_ok=False)
         local_sections = match_collection_answers(copy.deepcopy(sections))
         copied = _prepare_images(local_sections, cache_root, result_dir)
-        with zipfile.ZipFile(result_dir / "collection.zip", "w", compression=zipfile.ZIP_DEFLATED) as archive:
-            section_data = _write_collection(archive, local_sections, document_name)
-            archive.writestr("images/", "")
-            for relative in sorted(set(copied.values())):
-                archive.write(result_dir / relative, relative)
-        url_map: dict[str, str] = {}
-        if use_oss:
-            url_map = await run_in_threadpool(
-                _upload_oss, copied, result_dir, run_id, settings
-            )
-        metadata = {"doc_type": doc_type, "document_name": document_name, "use_oss": use_oss, "image_urls": url_map}
-        (result_dir / "metadata.json").write_text(json.dumps(metadata, ensure_ascii=False), encoding="utf-8")
+        return await run_in_threadpool(
+            _finalize_extraction, result_dir, local_sections, copied, document_name, doc_type, use_oss, settings,
+        )
     except HTTPException:
         shutil.rmtree(result_dir, ignore_errors=True)
         raise
@@ -411,7 +449,83 @@ async def extract(
         shutil.rmtree(result_dir, ignore_errors=True)
         raise HTTPException(status_code=502, detail="Document extraction failed.") from exc
 
-    return _result_payload(run_id, section_data, metadata)
+
+@app.post("/api/extract/stream")
+async def extract_stream(
+    files: Annotated[list[UploadFile], File()],
+    doc_type: Annotated[str, Form()] = "textbook",
+    use_oss: Annotated[bool, Form()] = False,
+) -> StreamingResponse:
+    directory, paths, document_name, settings = await _stage_upload(files, doc_type, use_oss)
+    result_dir = _results_root() / uuid.uuid4().hex
+    image_base = f"/api/results/{result_dir.name}/"
+    sender, receiver = anyio.create_memory_object_stream()
+
+    def send_event(event: str, payload: dict) -> None:
+        frame = f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+        anyio.from_thread.run(sender.send, frame)
+
+    def produce() -> None:
+        completed = False
+        try:
+            try:
+                with directory:
+                    sections, cache_root = _iter_extraction(paths, document_name, doc_type, settings)
+                    result_dir.mkdir(parents=True, exist_ok=False)
+                    local_sections = []
+                    copied: dict[str, str] = {}
+                    try:
+                        for section in sections:
+                            local = copy.deepcopy(section)
+                            _prepare_images([local], cache_root, result_dir, copied)
+                            local_sections.append(local)
+                            preview = copy.deepcopy(local)
+                            _preview_image_refs([preview], image_base, {})
+                            send_event("section", {"section": preview, "image_base_url": image_base})
+                    finally:
+                        close = getattr(sections, "close", None)
+                        if close is not None:
+                            close()
+                result = _finalize_extraction(
+                    result_dir, match_collection_answers(local_sections), copied,
+                    document_name, doc_type, use_oss, settings,
+                )
+                completed = True
+                send_event("complete", result)
+            except HTTPException as exc:
+                send_event("error", {"detail": exc.detail})
+            except (TypeError, ValueError):
+                send_event("error", {"detail": "提取设置或源文档数据有误。"})
+            except (anyio.BrokenResourceError, anyio.ClosedResourceError):
+                raise
+            except Exception:  # noqa: BLE001
+                send_event("error", {"detail": "文档提取失败。"})
+        except (anyio.BrokenResourceError, anyio.ClosedResourceError):
+            pass  # The client disconnected.
+        finally:
+            if not completed:
+                shutil.rmtree(result_dir, ignore_errors=True)
+            anyio.from_thread.run_sync(sender.close)
+
+    async def events():
+        worker = asyncio.create_task(run_in_threadpool(produce))
+        try:
+            yield ": connected\n\n"
+            while True:
+                with anyio.move_on_after(15) as heartbeat:
+                    try:
+                        frame = await receiver.receive()
+                    except anyio.EndOfStream:
+                        break
+                yield ": keep-alive\n\n" if heartbeat.cancel_called else frame
+        finally:
+            receiver.close()
+        await worker
+
+    return StreamingResponse(
+        events(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.get("/api/results/{run_id}")

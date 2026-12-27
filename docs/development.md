@@ -52,15 +52,23 @@ OSS/MinIO：`--oss-endpoint`、`--oss-access-key`、`--oss-secret-key`、
 目录见[主 README 的独立 Web UI 说明](../README.md#独立-web-ui)。
 
 阅读视图会把 OCR 生成的单图居中 `<div>` 转为独立的 Markdown 图片段落，由预览样式居中显示。转换仅用于阅读视图。
+阅读视图和分栏预览会隐藏 HTML 注释，包括 OCR 页码标记。源码和导出保留原有注释。
 右侧工具栏可切换阅读、源码和上下分栏视图。编辑器按源码换行显示行号，自动折行沿用同一个行号。上下分栏在上方编辑 Markdown，下方实时预览，两侧按滚动进度双向联动。点击「保存校对」会提交本页有改动的章节，服务端按文档类型重新切分，刷新阅读视图的题目列表和题数，并更新 ZIP。草稿在保存失败时留在当前页面，保存成功后即可下载。
 同一章节切换视图时保留阅读位置。进入上下分栏时，编辑器跟随预览的当前滚动进度。
 左侧工具栏汇总 OCR 服务状态，全部可用显示绿色，部分可用显示黄色，均不可用显示红色。悬停可查看各项服务详情。
+「目录 OCR」只填写 LLM API 地址、模型名和密钥。Web 本地模型默认通过 ONNX Runtime 在 CPU 上运行。首次使用时，缺少的目录模型由 `toc_forge` 下载，缺少的正文版面模型由 PaddleX 下载。已有完整的本地模型会复用。
 
 `GET /api/config` 返回 `{ "oss_available": boolean }`。`POST /api/extract`
 使用 multipart 字段 `files`（可重复）、`doc_type` 和 `use_oss`，返回公共
 `sections`、`revision`、`image_base_url`、`download_url` 与 `storage`。ZIP 包含
 `collection.md`、`collection.json` 和 `images/`；图片只从本次输入 hash 对应的
 READY OCR 页缓存复制。`POST /api/export-markdown` 保留为旧客户端兼容接口。
+
+Web UI 使用 `POST /api/extract/stream` 上传同样的 multipart 字段，并读取 SSE。
+`section` 事件携带 `section` 和 `image_base_url`，收到后即可在阅读视图中切换章节和查看配图。
+`complete` 事件携带与 `/api/extract` 相同的最终结果，届时才开放编辑和下载。
+流开始后的提取错误通过 `error` 事件返回 `detail`，未完成的结果不会生成可保存、可下载的归档。
+两次事件之间长时间无输出时会发送 SSE 心跳。预览出现的时机由各文档类型的提取迭代器决定，试卷仍先整卷 OCR。
 
 `GET /api/results/{run_id}` 返回服务器当前保存的结果。`PUT /api/results/{run_id}`
 接收 `revision` 和 `sections`，每项包含从零开始的章节 `index` 及校对后的 `markdown`。

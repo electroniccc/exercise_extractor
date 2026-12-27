@@ -1,14 +1,17 @@
+import asyncio
 import json
 import os
 import tempfile
+import threading
 import unittest
 import zipfile
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
+from fastapi import UploadFile
 from fastapi.testclient import TestClient
-from exercise_extractor.web_app import app, _run_extraction
+from exercise_extractor.web_app import app, extract_stream, _run_extraction
 
 
 class TestWebApp(unittest.TestCase):
@@ -62,6 +65,25 @@ class TestWebApp(unittest.TestCase):
                 _run_extraction([str(source)], 'test', 'exercise_book')
         for key, value in env.items():
             self.assertEqual(extract.call_args.kwargs[key.removeprefix('EXERCISE_EXTRACTOR_').lower()], value)
+
+    def test_web_extraction_has_cpu_defaults_and_no_required_model_setting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'source.pdf'
+            source.write_bytes(b'pdf')
+            with patch.dict(os.environ, {'XDG_CACHE_HOME': directory}), patch(
+                    'exercise_extractor.web_app.extract_exercise', return_value=[]) as extract:
+                _run_extraction([str(source)], 'test', 'exercise_book', {
+                    'model_dir': '', 'ocr_engine': '', 'ocr_device': '',
+                    'toc_ocr_engine': '', 'toc_ocr_device': '',
+                })
+                defaults = extract.call_args.kwargs
+                _run_extraction([str(source)], 'test', 'exercise_book', {'ocr_device': 'gpu'})
+                override = extract.call_args.kwargs
+        self.assertEqual(defaults['model_dir'], str(Path(directory) / 'exercise_extractor' / 'models'))
+        self.assertEqual((defaults['ocr_engine'], defaults['ocr_device']), ('onnxruntime', 'cpu'))
+        self.assertEqual((defaults['toc_ocr_engine'], defaults['toc_ocr_device']), ('onnxruntime', 'cpu'))
+        self.assertEqual(override['ocr_device'], 'gpu')
+        self.assertEqual(override['toc_ocr_device'], 'cpu')
 
     def test_image_input_keeps_image_semantics_and_unconfigured_keys_are_not_passed(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -155,6 +177,66 @@ class TestWebApp(unittest.TestCase):
                 response = client.post('/api/extract', files={'files': ('source.pdf', b'pdf', 'application/pdf')})
             self.assertEqual(response.status_code, 422)
             self.assertIn('settings or source data', response.json()['detail'])
+
+    @staticmethod
+    def _sse_event(frame):
+        event, data = frame.strip().split('\n', 1)
+        return event.removeprefix('event: '), json.loads(data.removeprefix('data: '))
+
+    def test_stream_delivers_sections_before_the_archive_is_published(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cache_root, image = self._ready_cache(Path(directory) / 'cache' / 'markdown')
+            results = Path(directory) / 'results'
+            first = self._section(str(image))[0]
+            second = {**self._section()[0], 'title': 'Exercises 2'}
+            received_first = threading.Event()
+
+            def sections():
+                yield first
+                if not received_first.wait(timeout=3):
+                    raise RuntimeError('first section was not streamed')
+                yield second
+
+            async def consume():
+                response = await extract_stream([UploadFile(BytesIO(b'pdf'), filename='source.pdf')], 'textbook', False)
+                iterator = response.body_iterator
+                self.assertEqual(response.media_type, 'text/event-stream')
+                self.assertEqual(await anext(iterator), ': connected\n\n')
+                event, partial = self._sse_event(await anext(iterator))
+                self.assertEqual(event, 'section')
+                self.assertEqual(partial['section']['title'], first['title'])
+                asset = partial['section']['content']['original'].split('src="', 1)[1].split('"', 1)[0]
+                self.assertEqual(TestClient(app).get(asset).content, b'png-data')
+                result_url = partial['image_base_url'].rstrip('/')
+                self.assertEqual(TestClient(app).get(f'{result_url}/download').status_code, 404)
+                self.assertEqual(TestClient(app).put(result_url, json={'revision': 'pending', 'sections': []}).status_code, 404)
+                received_first.set()
+                event, partial = self._sse_event(await anext(iterator))
+                self.assertEqual((event, partial['section']['title']), ('section', second['title']))
+                event, complete = self._sse_event(await anext(iterator))
+                self.assertEqual(event, 'complete')
+                self.assertEqual([section['title'] for section in complete['sections']], [first['title'], second['title']])
+                self.assertEqual(complete, TestClient(app).get(result_url).json())
+                self.assertEqual([frame async for frame in iterator], [])
+
+            with patch.dict(os.environ, {'EXERCISE_EXTRACTOR_WEB_RESULTS_DIR': str(results)}), patch(
+                    'exercise_extractor.web_app._iter_extraction', return_value=(sections(), cache_root)):
+                asyncio.run(consume())
+
+    def test_stream_reports_failure_without_publishing_partial_results(self):
+        def sections():
+            yield self._section()[0]
+            raise RuntimeError('private OCR service failure')
+
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+                os.environ, {'EXERCISE_EXTRACTOR_WEB_RESULTS_DIR': directory}), patch(
+                'exercise_extractor.web_app._iter_extraction', return_value=(sections(), Path(directory))):
+            response = TestClient(app).post('/api/extract/stream', files={'files': ('source.pdf', b'pdf', 'application/pdf')})
+            self.assertEqual(response.status_code, 200)
+            events = [self._sse_event(frame) for frame in response.text.split('\n\n') if frame.startswith('event:')]
+            self.assertEqual([event for event, _ in events], ['section', 'error'])
+            self.assertNotIn('private OCR service failure', response.text)
+            self.assertEqual(list(Path(directory).iterdir()), [])
 
     def test_oss_preview_uses_public_url_and_requires_configuration(self):
         client = TestClient(app)

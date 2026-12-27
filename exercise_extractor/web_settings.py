@@ -13,6 +13,8 @@ from urllib.parse import urlsplit
 
 SETTINGS_FILE_ENV = "EXERCISE_EXTRACTOR_WEB_SETTINGS_FILE"
 DEFAULT_SETTINGS_FILE = ".exercise_extractor_web_settings.json"
+DEFAULT_LOCAL_OCR_ENGINE = "onnxruntime"
+DEFAULT_LOCAL_OCR_DEVICE = "cpu"
 
 SECRET_FIELDS = frozenset({
     "vl_rec_api_key",
@@ -75,8 +77,8 @@ ENV_FIELDS = {
 
 DEFAULTS: dict[str, Any] = {
     "model_dir": "",
-    "ocr_engine": "",
-    "ocr_device": "",
+    "ocr_engine": DEFAULT_LOCAL_OCR_ENGINE,
+    "ocr_device": DEFAULT_LOCAL_OCR_DEVICE,
     "vl_rec_server_url": "http://localhost:8080/v1",
     "vl_rec_api_model_name": "PaddleOCR-VL-1.6-0.9B",
     "vl_rec_api_key": "",
@@ -84,8 +86,8 @@ DEFAULTS: dict[str, Any] = {
     "toc_api_base_url": "",
     "toc_vllm_name": "qwen3.7-flash",
     "toc_api_key": "",
-    "toc_ocr_engine": "",
-    "toc_ocr_device": "",
+    "toc_ocr_engine": DEFAULT_LOCAL_OCR_ENGINE,
+    "toc_ocr_device": DEFAULT_LOCAL_OCR_DEVICE,
     "oss_endpoint": "",
     "oss_access_key": "",
     "oss_secret_key": "",
@@ -112,6 +114,12 @@ class SettingsError(ValueError):
 def settings_path() -> Path:
     raw = os.environ.get(SETTINGS_FILE_ENV, DEFAULT_SETTINGS_FILE)
     return Path(raw).expanduser().absolute()
+
+
+def default_model_dir() -> Path:
+    cache_home = os.environ.get("XDG_CACHE_HOME")
+    cache_root = Path(cache_home).expanduser() if cache_home else Path.home() / ".cache"
+    return cache_root / "exercise_extractor" / "models"
 
 
 def _read_overrides(path: Path) -> dict[str, Any]:

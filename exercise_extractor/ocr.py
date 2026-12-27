@@ -208,18 +208,24 @@ def create_ocr_pipeline(args: argparse.Namespace) -> PaddleOCRVL:
     if model_root:
         layout_dir = os.path.join(model_root, "PP-DocLayoutV3")
         engine = getattr(args, "ocr_engine", None)
-        layout_files_match_engine = (
-            engine == "onnxruntime"
-            and os.path.isfile(os.path.join(layout_dir, "inference.onnx"))
-        ) or (
+        if engine == "onnxruntime":
+            # toc_forge and PaddleX cache the official ONNX model by this name.
+            # Also accept complete ONNX models in the legacy directory.
+            for candidate in (f"{layout_dir}_onnx", layout_dir):
+                if all(os.path.isfile(os.path.join(candidate, name)) for name in ("inference.yml", "inference.onnx")):
+                    ocr_engine_kwargs["layout_detection_model_dir"] = candidate
+                    break
+        elif (
             engine == "paddle"
+            and os.path.isfile(os.path.join(layout_dir, "inference.yml"))
+            and os.path.isfile(os.path.join(layout_dir, "inference.pdiparams"))
             and (
                 os.path.isfile(os.path.join(layout_dir, "inference.json"))
                 or os.path.isfile(os.path.join(layout_dir, "inference.pdmodel"))
             )
-        )
-        if os.path.isdir(layout_dir) and layout_files_match_engine:
+        ):
             ocr_engine_kwargs["layout_detection_model_dir"] = layout_dir
+        # Without a complete local override, PaddleX fetches the configured model.
         # PaddleOCR-VL's vllm-server backend runs recognition remotely; the
         # model directory is only useful to local recognition backends.
         if getattr(args, "vl_rec_backend", "vllm-server") != "vllm-server":

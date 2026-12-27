@@ -49,6 +49,12 @@ select {
   min-width: 0;
   height: 33px;
 }
+.extraction-section-progress {
+  flex: 0 0 auto;
+  padding-right: 10px;
+  color: #57606a;
+  font-size: 12px;
+}
 .ocr-status-group {
   display: flex;
   flex: 0 0 auto;

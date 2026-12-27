@@ -3593,6 +3593,24 @@ def test_vl_rec_api_key_configuration() -> None:
             "ONNX 引擎不接收只有 Paddle 文件的模型目录",
             "layout_detection_model_dir" not in constructor.call_args.kwargs,
         )
+        onnx_layout_dir = f"{layout_dir}_onnx"
+        os.mkdir(onnx_layout_dir)
+        with open(os.path.join(onnx_layout_dir, "inference.onnx"), "w") as stream:
+            stream.write("model")
+        with patch.object(ocr, "PaddleOCRVL", return_value=pipeline) as constructor:
+            ocr.create_ocr_pipeline(local_args)
+        check(
+            "ONNX 模型缺少配置时交给 PaddleX 加载官方模型",
+            "layout_detection_model_dir" not in constructor.call_args.kwargs,
+        )
+        with open(os.path.join(onnx_layout_dir, "inference.yml"), "w") as stream:
+            stream.write("{}")
+        with patch.object(ocr, "PaddleOCRVL", return_value=pipeline) as constructor:
+            ocr.create_ocr_pipeline(local_args)
+        check(
+            "完整的官方 ONNX 模型目录直接复用",
+            constructor.call_args.kwargs.get("layout_detection_model_dir") == onnx_layout_dir,
+        )
 
     captured = {}
 

@@ -3,6 +3,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
+import type { Nodes, Root } from "mdast";
 import "katex/dist/katex.min.css";
 import "./MarkdownViewer.css";
 
@@ -24,6 +25,20 @@ interface Props {
   imageBaseUrl?: string;
   onPageSelect: (page: number) => void;
 }
+
+function removeHtmlComments() {
+  function visit(node: Nodes) {
+    if (node.type === "html") {
+      node.value = node.value.replace(/<!--[\s\S]*?-->/g, "");
+    } else if ("children" in node) {
+      node.children.forEach(visit);
+    }
+  }
+
+  return (tree: Root) => visit(tree);
+}
+
+const previewRemarkPlugins = [remarkGfm, remarkMath, removeHtmlComments];
 
 function imageUrl(src: string, base: string): string {
   if (/^(?:https?:|data:|blob:|\/)/i.test(src)) return src;
@@ -105,7 +120,7 @@ export default function MarkdownViewer({ markdown, exercises, imageBaseUrl = "",
               )}
               <div className="markdown-exercise-body">
                 <ReactMarkdown
-                  remarkPlugins={[remarkGfm, remarkMath]}
+                  remarkPlugins={previewRemarkPlugins}
                   rehypePlugins={[rehypeKatex]}
                   components={{
                     img: ({ src, alt, ...props }) => <img {...props} src={src} alt={alt || "题目配图"} loading="lazy" />,
@@ -117,7 +132,7 @@ export default function MarkdownViewer({ markdown, exercises, imageBaseUrl = "",
             </section>
           );
         }) : (
-          <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]}>
+          <ReactMarkdown remarkPlugins={previewRemarkPlugins} rehypePlugins={[rehypeKatex]}>
             {renderedMarkdown}
           </ReactMarkdown>
         )}

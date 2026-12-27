@@ -8,6 +8,7 @@ import SectionBar from "./components/SectionBar";
 import ServiceSettingsModal from "./components/ServiceSettingsModal";
 import UploadPanel from "./components/UploadPanel";
 import type { SectionTab } from "./components/SectionBar";
+import { readExtractionEvents } from "./extractionStream";
 
 export type DocType = "textbook" | "exercise_book" | "exampaper";
 type Exercise = {
@@ -38,6 +39,7 @@ type ExtractionResult = {
   download_url: string;
   storage: "local" | "oss";
 };
+type ExtractionPreview = Pick<ExtractionResult, "sections" | "image_base_url">;
 type ServiceState = "online" | "offline" | "unconfigured" | "unknown";
 type OcrStatus = { state: ServiceState; detail: string };
 type OcrStatusResponse = { toc: OcrStatus; page: OcrStatus };
@@ -95,6 +97,7 @@ export default function App() {
   const [uploading, setUploading] = useState(false);
   const [ossAvailable, setOssAvailable] = useState(false);
   const [result, setResult] = useState<ExtractionResult | null>(null);
+  const [preview, setPreview] = useState<ExtractionPreview | null>(null);
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
   const [jumpToPage, setJumpToPage] = useState<number | null>(null);
   const [resultView, setResultView] = useState<ResultView>("reading");
@@ -230,16 +233,17 @@ export default function App() {
     };
   }, [refreshOcrStatus]);
 
+  const displayedResult = result ?? preview;
   const sections = useMemo(
     () =>
-      (result?.sections || []).map((section, index) => ({
+      (displayedResult?.sections || []).map((section, index) => ({
         ...section,
         index: section.index ?? index,
         title: section.title || `章节 ${index + 1}`,
         exercise_count:
           section.exercise_count ?? section.exercises?.length ?? 0,
       })),
-    [result],
+    [displayedResult],
   );
   const currentSection = sections.find(
     (section) => section.index === selectedIndex,
@@ -301,6 +305,9 @@ export default function App() {
     setUploading(true);
     setError("");
     setResult(null);
+    setPreview(null);
+    setSelectedIndex(null);
+    setJumpToPage(null);
     setResultView("reading");
     setSourceDrafts({});
     setSaved(false);
@@ -309,21 +316,33 @@ export default function App() {
     body.append("doc_type", docType);
     body.append("use_oss", String(useOss));
     try {
-      const response = await fetch("/api/extract", { method: "POST", body });
-      const payload = await response.json().catch(() => ({}));
-      if (!response.ok)
-        throw new Error(
-          payload.detail || payload.error || `提取失败（${response.status}）`,
-        );
-      const next = {
-        ...payload,
-        sections: Array.isArray(payload.sections) ? payload.sections : [],
-      } as ExtractionResult;
-      setResult(next);
-      const first = next.sections[0];
-      setSelectedIndex(first ? (first.index ?? 0) : null);
-      setJumpToPage(firstPage(first));
+      const response = await fetch("/api/extract/stream", { method: "POST", body });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => ({}));
+        throw new Error(typeof payload.detail === "string" ? payload.detail : `提取失败（${response.status}）`);
+      }
+      let receivedSection = false;
+      for await (const { event, data } of readExtractionEvents(response)) {
+        if (event === "section") {
+          const { section, image_base_url } = data as { section: Section; image_base_url: string };
+          setPreview((previous) => ({ sections: [...(previous?.sections ?? []), section], image_base_url }));
+          if (!receivedSection) {
+            receivedSection = true;
+            setSelectedIndex(section.index ?? 0);
+            setJumpToPage(firstPage(section));
+          }
+        } else if (event === "complete") {
+          const next = data as ExtractionResult;
+          setResult(next);
+          setPreview(null);
+          return;
+        } else if (event === "error") {
+          throw new Error((data as { detail: string }).detail);
+        }
+      }
+      throw new Error("提取进度流提前断开，请重试。");
     } catch (reason) {
+      setPreview(null);
       setError(reason instanceof Error ? reason.message : "提取失败，请重试。");
     } finally {
       setUploading(false);
@@ -411,6 +430,7 @@ export default function App() {
     setSaving(false);
     setSaved(false);
     setResult(null);
+    setPreview(null);
     setSourceDrafts({});
     setSelectedIndex(null);
     setJumpToPage(null);
@@ -489,6 +509,11 @@ export default function App() {
                     setJumpToPage(firstPage(section));
                   }}
                 />
+                {uploading && sections.length > 0 && (
+                  <span className="extraction-section-progress" role="status">
+                    已提取 {sections.length} 节，仍在提取…
+                  </span>
+                )}
                 {result && (
                   <div className="result-toolbar-actions">
                     <div
@@ -541,7 +566,7 @@ export default function App() {
               </div>
             </div>
             <div className="right-bottom">
-              {!result && (
+              {!displayedResult && (
                 <div
                   ref={setExtractButtonHost}
                   className="extract-center-action"
@@ -557,13 +582,13 @@ export default function App() {
                   onClose={() => setError("")}
                 />
               )}
-              {result ? (
+              {displayedResult ? (
                 <div
                   ref={resultViewRef}
                   className={`result-view-content result-view-${resultView}`}
                   onScrollCapture={resultView === "split" ? syncSplitScroll : undefined}
                 >
-                  {resultView !== "reading" && (
+                  {result && resultView !== "reading" && (
                     <MarkdownEditor
                       key={`editor:${sectionIndex}`}
                       value={markdown}
@@ -583,7 +608,7 @@ export default function App() {
                     key={`section:${sectionIndex}`}
                     markdown={markdown}
                     exercises={markdown === originalMarkdown ? currentSection?.exercises || [] : []}
-                    imageBaseUrl={result.image_base_url}
+                    imageBaseUrl={displayedResult.image_base_url}
                     onPageSelect={setJumpToPage}
                   />
                 </div>
