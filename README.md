@@ -105,6 +105,10 @@ sections = list(extract_exercise_from_markdown(
 
 题干中的答案和解答过程会分别写入 `answer` 与 `solution_steps`。区间题号（如 `4-6`）和多级题号（如 `1.1.7`）均受支持。
 
+## Agent 提取与校对
+
+[exercise-extractor-review Skill](skills/exercise-extractor-review/SKILL.md) 将 PDF 提取交给 `exercise_extractor` 和自托管 PaddleOCR-VL，当前 Agent 根据提取结果局部回查 PDF，并交付校对后的 Markdown 和 JSON。把 `skills/exercise-extractor-review` 放入 Agent 的 Skills 目录后，可在 Codex 中用 `$exercise-extractor-review` 指定 PDF 和交付要求。Skill 沿用项目已配置的 OCR 和目录服务，也可以从已有提取结果开始校对。
+
 ## CLI 参数
 
 运行 `python -m exercise_extractor --help` 可查看参数。主要选项如下：
