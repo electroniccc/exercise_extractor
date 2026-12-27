@@ -25,13 +25,14 @@
 - LLM 审校不补写原题没有的解答。草稿审校以用户当前稿为主；私有 `reference_markdown` 只补漏掉的已有答案，冲突时不能覆盖当前稿。异常直接抛出，质量警告保留在结果中。
 - OCR 缓存按内容 hash 加锁，持锁后复查缺页；临时目录完整校验后以 `READY` 原子发布。读取只接受非空 Markdown、合法 JSON 和 READY 齐全的页面；失败记录不能冒充完整缓存。批量静默缺页须逐页补齐。
 - 不自动清空输出目录；已有文件或非空目录应明确报错。每节输出 Markdown/JSON，汇总为 `report.json`，不恢复总 `exercises.json`。
-- 模型目录和服务地址通过参数或环境变量配置，不内置机器绝对路径。默认 OCR 后端为 `vllm-server`，llama.cpp/GGUF 已弃用。Web UI 的 1.8 配置见 README。
+- 模型目录和服务地址通过参数或环境变量配置，不内置机器绝对路径。正文 OCR 默认使用 PaddleOCR-VL 1.8 和 `vllm-server`，llama.cpp/GGUF 已弃用。Web UI 配置见 README。
+- 当前 `toc_forge` 的目录识别使用 `httpx.Timeout`。保持 `[extraction]` 中的 OpenAI SDK 约束 `openai>=1.63,<3`，升级前验证目录客户端兼容性。
 - OSS 四项必填配置齐全才启用上传；缺配置不触网。图片对象键保留页路径防同名覆盖；导出图片 URL 需公开可读。
 - 日志不输出题目正文或 API key。分析多进程默认关闭，按显式开关及大小阈值启用。
 
 ## 开发与验证
 
-- Python >= 3.10；基础安装 `python -m pip install -e .`，OCR/存储依赖使用 `.[extraction]`，Web UI 使用 `.[web]`。`toc_forge` 是同级本地依赖。
+- 基础解析支持 Python >= 3.10；完整 OCR 环境用 `uv venv --python 3.12 .venv`。在项目自己的 `.venv` 安装依赖和运行命令。基础安装 `uv pip install --python .venv/bin/python -e .`，OCR/存储依赖使用 `.[extraction]`，Web UI 使用 `.[web]`。`toc_forge` 是同级本地依赖。
 - CLI：`python -m exercise_extractor --input xxx.pdf --output output --doc_type textbook`；根目录 `main.py` 和 console script 为等价入口。
 - UI：`python -m exercise_extractor.web_app`，默认 `http://127.0.0.1:8765`。
 - 冒烟测试：`python -m test.smoke_test`；相关独立测试：`python -m unittest test.test_<模块>`。改动后运行适用测试；文档变更检查链接和差异即可。

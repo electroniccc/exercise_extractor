@@ -4,6 +4,8 @@
 
 ## 运行方式
 
+使用 [README 的 uv 安装命令](../README.md#安装)创建项目的 `.venv`。以下命令在 `source .venv/bin/activate` 后运行。
+
 ```bash
 python main.py --input temp/xxx.pdf --output output --doc_type textbook
 

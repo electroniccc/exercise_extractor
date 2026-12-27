@@ -1,7 +1,7 @@
 """对外公共 API：输入 PDF、图片或 Markdown，流式返回扁平习题 section JSON。
 
 每次 yield 一个不含 ``children`` 的公共 section object。OCR 需要本地
-vllm-server（默认 http://localhost:8080/v1；llama.cpp+GGUF 已弃用）。
+vllm-server（默认 http://127.0.0.1:8081/v1；llama.cpp+GGUF 已弃用）。
 ``extract_exercise`` 支持 PDF 和一张或多张图片；Markdown 使用独立的
 ``extract_exercise_from_markdown`` 入口。
 """
@@ -21,6 +21,12 @@ import pymupdf
 from . import answers, exampaper
 from .exercise_book import _normalize_exercise_prefixes
 from .extraction import attach_figures, convert_exercise_tables, extract_figures
+from .ocr_defaults import (
+    DEFAULT_VL_REC_API_MODEL_NAME,
+    DEFAULT_VL_REC_BACKEND,
+    DEFAULT_VL_REC_MAX_CONCURRENCY,
+    DEFAULT_VL_SERVER_URL,
+)
 from .pipeline import iter_sections
 from .parse_md_exercises import HEADING_RE, split_exercises, split_solutions_for_section
 from .public_schema import (
@@ -28,11 +34,6 @@ from .public_schema import (
     public_section_from_node,
 )
 from .toc_detect import is_answers_title
-
-DEFAULT_VL_SERVER_URL = "http://localhost:8080/v1"
-DEFAULT_VL_REC_BACKEND = "vllm-server"
-DEFAULT_VL_REC_MAX_CONCURRENCY = 4
-DEFAULT_VL_REC_API_MODEL_NAME = "PaddleOCR-VL-1.6-0.9B"
 
 # ``extract_exercise`` 的文件输入类型；Markdown 是独立的字符串入口。
 SUPPORTED_SOURCE_TYPES = ("pdf", "image")

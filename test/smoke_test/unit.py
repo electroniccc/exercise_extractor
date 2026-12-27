@@ -3578,19 +3578,29 @@ def test_vl_rec_api_key_configuration() -> None:
         "PaddleOCRVL 初始化收到 CLI API key",
         constructor.call_args.kwargs.get("vl_rec_api_key") == "ocr-test-key",
     )
+    check(
+        "CLI 和 OCR 管线默认连接本地 PaddleOCR-VL 1.8",
+        constructor.call_args.kwargs.get("pipeline_version") == "v1.8"
+        and constructor.call_args.kwargs.get("vl_rec_server_url") == "http://127.0.0.1:8081/v1"
+        and constructor.call_args.kwargs.get("vl_rec_api_model_name") == "PaddleOCR-VL-1.8-0.9B",
+    )
     with tempfile.TemporaryDirectory() as model_root:
-        layout_dir = os.path.join(model_root, "PP-DocLayoutV3")
+        layout_dir = os.path.join(model_root, "PP-DocLayoutV4")
         os.mkdir(layout_dir)
-        os.mkdir(os.path.join(model_root, "PaddleOCR-VL-1.6"))
         with open(os.path.join(layout_dir, "inference.json"), "w") as stream:
             stream.write("{}")
         with open(os.path.join(layout_dir, "inference.pdiparams"), "w") as stream:
             stream.write("model")
+        old_layout_dir = os.path.join(model_root, "PP-DocLayoutV3_onnx")
+        os.mkdir(old_layout_dir)
+        for filename in ("inference.yml", "inference.onnx"):
+            with open(os.path.join(old_layout_dir, filename), "w") as stream:
+                stream.write("model")
         local_args = SimpleNamespace(model_dir=model_root, ocr_engine="onnxruntime")
         with patch.object(ocr, "PaddleOCRVL", return_value=pipeline) as constructor:
             ocr.create_ocr_pipeline(local_args)
         check(
-            "ONNX 引擎不接收只有 Paddle 文件的模型目录",
+            "1.8 ONNX 管线跳过旧版版面模型和只有 Paddle 文件的模型目录",
             "layout_detection_model_dir" not in constructor.call_args.kwargs,
         )
         onnx_layout_dir = f"{layout_dir}_onnx"

@@ -26,6 +26,12 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from exercise_extractor.ocr_defaults import (
+    DEFAULT_VL_REC_API_MODEL_NAME,
+    DEFAULT_VL_REC_BACKEND,
+    DEFAULT_VL_SERVER_URL,
+    OCR_PIPELINE_VERSION,
+)
 from exercise_extractor.parse_md_exercises import split_exercises
 from exercise_extractor.exampaper import split_type_sections, _split_section_exercises
 
@@ -147,16 +153,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="保存 PaddleOCR-VL JSON 并标注 OCR bbox")
     parser.add_argument("input", type=Path, help="待 OCR 的图片文件")
     parser.add_argument("--output-dir", type=Path, default=Path("poc/ocr_bbox_data"))
-    parser.add_argument("--server-url", default="http://localhost:8080/v1")
-    parser.add_argument("--model", default="PaddleOCR-VL-1.6-0.9B")
+    parser.add_argument("--server-url", default=DEFAULT_VL_SERVER_URL)
+    parser.add_argument("--model", default=DEFAULT_VL_REC_API_MODEL_NAME)
     args = parser.parse_args()
     if not args.input.is_file():
         parser.error(f"输入图片不存在：{args.input}")
     args.output_dir.mkdir(parents=True, exist_ok=True)
 
     pipeline = PaddleOCRVL(
-        pipeline_version="v1.6",
-        vl_rec_backend="vllm-server",
+        pipeline_version=OCR_PIPELINE_VERSION,
+        vl_rec_backend=DEFAULT_VL_REC_BACKEND,
         vl_rec_server_url=args.server_url,
         vl_rec_api_model_name=args.model,
     )

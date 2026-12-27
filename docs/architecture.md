@@ -40,7 +40,7 @@
 ## 主流程
 
 1. **build_sections**（ocr.py）：`toc_forge.bookmark_pdf` 做目录识别（阿里云 vLLM 视觉 API，模型 `qwen3.7-flash`，API key 取环境变量 `ALIYUN_API_KEY`），得到目录树后经 `build_section_tree` 筛出习题章节，每节带 `exercise_page_range: [start, end)`。
-2. **ocr_pages**（ocr.py）：对未缓存的习题页转图像，交给 PaddleOCR-VL（vllm-server，默认 `http://localhost:8080/v1`）转 markdown；检测到长串或整块重复乱码且图像存在成组点状答题线时，遮盖这些线并重试一次，已有乱码缓存也会按需修复。文字层明确标出的空白页和纯版权尾页直接跳过。按 PDF 哈希加文件锁，页面写入临时目录并在 `page.md`/`page.json` 完整后以 `READY` 标记发布。
+2. **ocr_pages**（ocr.py）：对未缓存的习题页转图像，交给 PaddleOCR-VL（vllm-server，默认 `http://127.0.0.1:8081/v1`）转 markdown；检测到长串或整块重复乱码且图像存在成组点状答题线时，遮盖这些线并重试一次，已有乱码缓存也会按需修复。文字层明确标出的空白页和纯版权尾页直接跳过。按 PDF 哈希加文件锁，页面写入临时目录并在 `page.md`/`page.json` 完整后以 `READY` 标记发布。
 3. **combine_section_pages**（extraction.py）：把每节若干页 markdown 拼接，页间插入 `<!-- page: N -->` 标记供页码溯源。
 4. **extract_exercises**（extraction.py）：切分、按小节过滤、处理隐式节尾习题、题号重排为 1,2,3…（原题号保留在 `original_number`）。
 5. **answers.extract_and_match**：对 `is_answers` 节点拼页、按小标题切块、与习题节点匹配并校验题数，结果写入 `node["answer_sections"]`。

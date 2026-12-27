@@ -13,6 +13,13 @@ from typing import Callable
 from .parse_md_exercises import split_exercises
 from .api import _prepare_source, extract_exercise_from_markdown
 from .answers import match_answers
+from .ocr_defaults import (
+    DEFAULT_VL_REC_API_MODEL_NAME,
+    DEFAULT_VL_REC_BACKEND,
+    DEFAULT_VL_REC_MAX_CONCURRENCY,
+    DEFAULT_VL_SERVER_URL,
+    default_model_dir,
+)
 from .pipeline import ensure_output_dir_empty, run_pipeline
 from .public_schema import public_section_from_node
 from .postprocess import (
@@ -45,11 +52,7 @@ def _positive_int(value: str) -> int:
 
 def parse_args() -> argparse.Namespace:
     """解析命令行参数。"""
-    # 本地调试默认模型目录；跨机器可设 EXERCISE_EXTRACTOR_MODEL_DIR 覆盖
-    default_model_dir = (
-        os.environ.get("EXERCISE_EXTRACTOR_MODEL_DIR")
-        or r"/mnt/d/ai_models/paddle/official_models"
-    )
+    model_dir = os.environ.get("EXERCISE_EXTRACTOR_MODEL_DIR") or str(default_model_dir())
     parser = argparse.ArgumentParser(
         prog="exercise_extractor",
         description="Exercise Extractor：从数学教材/习题集/试卷 PDF、图片或 Markdown 中提取习题",
@@ -72,33 +75,33 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--model_dir",
         type=str,
-        default=default_model_dir,
-        help=f"Path to model directory (default: {default_model_dir})",
+        default=model_dir,
+        help=f"Path to model directory (default: {model_dir})",
     )
     parser.add_argument(
         "--vl_server_url",
         type=str,
-        default="http://localhost:8080/v1",
-        help="VL OCR 服务地址 (default: http://localhost:8080/v1)",
+        default=DEFAULT_VL_SERVER_URL,
+        help=f"VL OCR 服务地址 (default: {DEFAULT_VL_SERVER_URL})",
     )
     parser.add_argument(
         "--vl_model",
         type=str,
-        default="PaddleOCR-VL-1.6-GGUF",
+        default=DEFAULT_VL_REC_API_MODEL_NAME,
         help="输出后处理用模型名（含 PaddleOCR 时启用块公式修复；"
         "引擎模型名用 --vl_rec_api_model_name 指定）",
     )
     parser.add_argument(
         "--vl_rec_backend",
         type=str,
-        default="vllm-server",
-        help="VL OCR 引擎后端 (default: vllm-server)",
+        default=DEFAULT_VL_REC_BACKEND,
+        help=f"VL OCR 引擎后端 (default: {DEFAULT_VL_REC_BACKEND})",
     )
     parser.add_argument(
         "--vl_rec_max_concurrency",
         type=int,
-        default=4,
-        help="VL OCR 最大并发数，需与服务端并行数一致 (default: 4)",
+        default=DEFAULT_VL_REC_MAX_CONCURRENCY,
+        help=f"VL OCR 最大并发数 (default: {DEFAULT_VL_REC_MAX_CONCURRENCY})",
     )
     parser.add_argument(
         "--analysis-multiprocessing",
@@ -120,8 +123,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--vl_rec_api_model_name",
         type=str,
-        default="PaddleOCR-VL-1.6-0.9B",
-        help="VL OCR 引擎模型名 (default: PaddleOCR-VL-1.6-0.9B)",
+        default=DEFAULT_VL_REC_API_MODEL_NAME,
+        help=f"VL OCR 引擎模型名 (default: {DEFAULT_VL_REC_API_MODEL_NAME})",
     )
     parser.add_argument(
         "--vl_rec_api_key",

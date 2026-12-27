@@ -27,12 +27,12 @@ from starlette.concurrency import run_in_threadpool
 
 from .api import _prepare_source, extract_exercise, reparse_exercises
 from .ocr_cache import page_cache_is_ready
+from .ocr_defaults import default_model_dir
 from .utils import compute_file_hash
 from .web_settings import (
     DEFAULT_LOCAL_OCR_DEVICE,
     DEFAULT_LOCAL_OCR_ENGINE,
     SettingsError,
-    default_model_dir,
     get_settings,
     public_settings,
     update_settings,

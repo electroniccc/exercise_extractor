@@ -45,6 +45,11 @@ class TestWebSettings(unittest.TestCase):
         self.assertTrue(result["has_secret"]["vl_rec_api_key"])
         self.assertTrue(SECRET_FIELDS.isdisjoint(result["values"]))
 
+        self.assertEqual(result["values"]["vl_rec_api_model_name"], "PaddleOCR-VL-1.8-0.9B")
+        with patch.dict(os.environ, {}, clear=True):
+            os.environ["EXERCISE_EXTRACTOR_WEB_SETTINGS_FILE"] = str(self.settings_file)
+            self.assertEqual(get_settings()["vl_rec_server_url"], "http://127.0.0.1:8081/v1")
+
     def test_endpoint_update_clears_old_environment_key_and_writes_private_file(self):
         before = dict(os.environ)
         result = update_settings({"toc_api_base_url": "https://toc-new.example/v1"})

@@ -15,28 +15,29 @@
 
 ## 安装
 
-需要 Python 3.10 或更高版本。基础安装只包含 Markdown 解析与答案匹配依赖：
+基础安装只包含 Markdown 解析与答案匹配依赖，支持 Python 3.10 以上。使用 uv 在项目目录创建独立环境：
 
 ```bash
-python -m pip install -e .
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -e .
+source .venv/bin/activate
 ```
 
-只有运行 PDF/图片识别与 OCR 时才需要安装额外依赖：
+运行 PDF/图片 OCR 和 Web UI 时使用 Python 3.12，目录识别所用的 `toc_forge` 需要 Python 3.12 或更高版本。在同级目录准备好 `toc_forge` 后，将依赖安装到项目自己的环境：
 
 ```bash
-python -m pip install -e ".[extraction]"
-```
-
-目录识别还依赖 `toc_forge`。请在 `exercise_extractor` 的同级目录克隆并本地安装：
-
-```bash
+# 尚未检出时运行
 git clone https://github.com/electroniccc/toc_forge ../toc_forge
-python -m pip install ../toc_forge
+uv pip install --python .venv/bin/python -e '.[extraction,web]' '../toc_forge[onnx-cpu]' 'paddlepaddle>=3.2.1'
 ```
 
-PDF/图片 OCR 还需要可用的 PaddleOCR-VL 模型与本地 vLLM 服务，默认服务地址为 `http://localhost:8080/v1`。目录识别需要 `toc_forge` 及一个兼容 OpenAI API 的模型服务。模型目录可通过 `--model_dir` 或 `EXERCISE_EXTRACTOR_MODEL_DIR` 指定；目录识别服务可通过 `--toc-api-base-url`、`--toc-api-key` 配置，也可使用 `TOC_FORGE_API_BASE_URL`、`TOC_FORGE_API_KEY` 环境变量。
+仅使用 CLI 时可省略 `web` extra。PaddleOCR 3.8 的 `doc-parser` extra 用于 1.8 管线，PaddlePaddle 和 ONNX Runtime 用于本地推理。VLM 识别由已有的 vLLM 服务执行。[PaddleOCR-VL 安装与使用](https://www.paddleocr.ai/latest/version3.x/pipeline_usage/PaddleOCR-VL.html)
 
-试卷中的成组点状答题线若使 PaddleOCR-VL 输出大量重复字符或重复公式块，OCR 管线会从页面图像定位这些线，遮盖后只重试异常页一次；扫描件不需要文字层。旧缓存中符合该异常特征的页面也会在再次提取时修复。孤立横线、表格线和正常 OCR 页面不触发重试。文字层明确标出的空白页和纯版权尾页不送入 OCR；英文试卷中连续编号的题目表格会还原为普通题号行。`model_dir` 下已有 `PP-DocLayoutV3` 与 `PaddleOCR-VL-1.6` 时，OCR 会直接使用本地模型目录。
+`[extraction]` 将 OpenAI Python SDK 限制为 `>=1.63,<3`，以兼容 `toc_forge`。如果目录识别出现 `Invalid timeout` 或 `SyncHttpxClientWrapper` 的 `_state` 异常，按排查步骤更新项目环境并重启 Web UI。[目录识别 SDK 兼容性](docs/ocr-and-storage.md#目录识别-sdk-兼容性)
+
+PDF/图片 OCR 还需要可用的 PaddleOCR-VL 模型与本地 vLLM 服务，默认服务地址为 `http://127.0.0.1:8081/v1`。目录识别需要 `toc_forge` 及一个兼容 OpenAI API 的模型服务。模型目录可通过 `--model_dir` 或 `EXERCISE_EXTRACTOR_MODEL_DIR` 指定；目录识别服务可通过 `--toc-api-base-url`、`--toc-api-key` 配置，也可使用 `TOC_FORGE_API_BASE_URL`、`TOC_FORGE_API_KEY` 环境变量。
+
+试卷中的成组点状答题线若使 PaddleOCR-VL 输出大量重复字符或重复公式块，OCR 管线会从页面图像定位这些线，遮盖后只重试异常页一次；扫描件不需要文字层。旧缓存中符合该异常特征的页面也会在再次提取时修复。孤立横线、表格线和正常 OCR 页面不触发重试。文字层明确标出的空白页和纯版权尾页不送入 OCR；英文试卷中连续编号的题目表格会还原为普通题号行。1.8 管线使用 PP-DocLayoutV4 进行本地版面分析。可在 `model_dir` 下复用 `PP-DocLayoutV4`（Paddle）或 `PP-DocLayoutV4_onnx`（ONNX），缺少模型时由 PaddleX 下载。CLI 默认使用 `${XDG_CACHE_HOME:-$HOME/.cache}/exercise_extractor/models` 作为模型目录。
 
 ## 命令行用法
 
@@ -116,13 +117,13 @@ sections = list(extract_exercise_from_markdown(
 | `--doc_type` | 文档类型：`textbook`（默认）、`exercise_book`、`exampaper`。 |
 | `--model_dir` | PaddleOCR/toc_forge 模型目录；也可设置 `EXERCISE_EXTRACTOR_MODEL_DIR`。 |
 | `--hash` | 只打印输入文件 hash 后退出。 |
-| `--vl_server_url` | OCR 推理服务地址，默认 `http://localhost:8080/v1`；旧参数名，当前 CLI 使用它配置 `vl_rec_server_url`。 |
+| `--vl_server_url` | OCR 推理服务地址，默认 `http://127.0.0.1:8081/v1`；旧参数名，当前 CLI 使用它配置 `vl_rec_server_url`。 |
 | `--vl_rec_backend` | PaddleOCR-VL 识别后端，默认 `vllm-server`。 |
 | `--vl_rec_max_concurrency` | OCR 服务最大并发数，默认 `4`。 |
 | `--analysis-multiprocessing` | 显式启用习题分析多进程，默认关闭。 |
 | `--analysis-workers` | 多进程启用后的最大进程数；默认最多 `4`。 |
 | `--analysis-threshold-mb` | 启用多进程的最小估算文档大小，默认 `8 MiB`。 |
-| `--vl_rec_api_model_name` | OCR 服务上的模型名，默认 `PaddleOCR-VL-1.6-0.9B`。 |
+| `--vl_rec_api_model_name` | OCR 服务上的模型名，默认 `PaddleOCR-VL-1.8-0.9B`。 |
 | `--vl_rec_api_key`（别名 `--vl-rec-api-key`） | PaddleOCR-VL 推理服务 API key；本地服务通常不需要。 |
 | `--vl_model` | 输出后处理使用的模型名；不是 OCR 推理服务的模型名。 |
 | `--ocr-device`、`--ocr-engine` | PaddleOCR-VL 与目录 OCR 的设备/推理引擎，例如 `gpu`、`cpu`、`paddle`、`onnxruntime`。 |
@@ -191,8 +192,7 @@ heading and answer matching. This also applies to answer-section titles.
 
 ### 独立 Web UI
 
-使用安装了 `.[web,extraction]` 的 Python 环境运行。默认 CPU ONNX Runtime 可通过
-`python -m pip install '../toc_forge[onnx-cpu]'` 安装。页面默认位于
+使用上面安装了 `.[web,extraction]` 的项目环境运行。页面默认位于
 <http://127.0.0.1:8765>。前端源码在 `frontend/`，在该目录运行
 `npm install && npm run build` 生成由 FastAPI 托管的 `exercise_extractor/web/dist/`。
 未生成前端构建产物时，首页会提示构建命令。

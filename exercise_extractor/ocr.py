@@ -31,6 +31,14 @@ from .ocr_cache import (
     publish_page_cache,
     record_page_failure,
 )
+from .ocr_defaults import (
+    DEFAULT_VL_REC_API_MODEL_NAME,
+    DEFAULT_VL_REC_BACKEND,
+    DEFAULT_VL_REC_MAX_CONCURRENCY,
+    DEFAULT_VL_SERVER_URL,
+    OCR_LAYOUT_MODEL_NAME,
+    OCR_PIPELINE_VERSION,
+)
 from .utils import fix_markdown_block_latex, image_from_page
 
 logger = logging.getLogger(__name__)
@@ -190,7 +198,7 @@ def build_sections(
 def create_ocr_pipeline(args: argparse.Namespace) -> PaddleOCRVL:
     """初始化 VL OCR pipeline。
 
-    构造只做配置校验，不连接服务；真正的推理在 ocr_pages 里。
+    版面模型在本地加载，VL 识别在 ocr_pages 中执行。
     PaddleOCR-VL 的 genai 客户端默认把批大小设为 8192（整批页面合成一批），
     结果收集要等整批全部完成才输出；这里改为 8，ocr_pages 再按
     OCR_PAGE_BATCH_SIZE 分批送入，限制长卷的内存峰值。引擎参数由调用方
@@ -204,9 +212,10 @@ def create_ocr_pipeline(args: argparse.Namespace) -> PaddleOCRVL:
     vl_rec_api_key = getattr(args, "vl_rec_api_key", None)
     if vl_rec_api_key:
         ocr_engine_kwargs["vl_rec_api_key"] = vl_rec_api_key
+    backend = getattr(args, "vl_rec_backend", DEFAULT_VL_REC_BACKEND)
     model_root = getattr(args, "model_dir", None)
     if model_root:
-        layout_dir = os.path.join(model_root, "PP-DocLayoutV3")
+        layout_dir = os.path.join(model_root, OCR_LAYOUT_MODEL_NAME)
         engine = getattr(args, "ocr_engine", None)
         if engine == "onnxruntime":
             # toc_forge and PaddleX cache the official ONNX model by this name.
@@ -216,7 +225,7 @@ def create_ocr_pipeline(args: argparse.Namespace) -> PaddleOCRVL:
                     ocr_engine_kwargs["layout_detection_model_dir"] = candidate
                     break
         elif (
-            engine == "paddle"
+            engine in (None, "", "paddle", "paddle_static")
             and os.path.isfile(os.path.join(layout_dir, "inference.yml"))
             and os.path.isfile(os.path.join(layout_dir, "inference.pdiparams"))
             and (
@@ -228,19 +237,24 @@ def create_ocr_pipeline(args: argparse.Namespace) -> PaddleOCRVL:
         # Without a complete local override, PaddleX fetches the configured model.
         # PaddleOCR-VL's vllm-server backend runs recognition remotely; the
         # model directory is only useful to local recognition backends.
-        if getattr(args, "vl_rec_backend", "vllm-server") != "vllm-server":
-            vl_model_dir = os.path.join(model_root, "PaddleOCR-VL-1.6")
-            if os.path.isdir(vl_model_dir):
-                ocr_engine_kwargs["vl_rec_model_dir"] = vl_model_dir
+        if backend == "native":
+            for model_name in (DEFAULT_VL_REC_API_MODEL_NAME, "PaddleOCR-VL-1.8"):
+                vl_model_dir = os.path.join(model_root, model_name)
+                if os.path.isdir(vl_model_dir):
+                    ocr_engine_kwargs["vl_rec_model_dir"] = vl_model_dir
+                    break
     pipeline = PaddleOCRVL(
-        pipeline_version="v1.6",
-        vl_rec_backend=getattr(args, "vl_rec_backend", "vllm-server"),
+        pipeline_version=OCR_PIPELINE_VERSION,
+        vl_rec_backend=backend,
         vl_rec_server_url=getattr(
-            args, "vl_rec_server_url", getattr(args, "vl_server_url", None)
+            args, "vl_rec_server_url",
+            getattr(args, "vl_server_url", DEFAULT_VL_SERVER_URL),
         ),
-        vl_rec_max_concurrency=getattr(args, "vl_rec_max_concurrency", 4),
+        vl_rec_max_concurrency=getattr(
+            args, "vl_rec_max_concurrency", DEFAULT_VL_REC_MAX_CONCURRENCY
+        ),
         vl_rec_api_model_name=getattr(
-            args, "vl_rec_api_model_name", "PaddleOCR-VL-1.6-0.9B"
+            args, "vl_rec_api_model_name", DEFAULT_VL_REC_API_MODEL_NAME
         ),
         **ocr_engine_kwargs,
     )

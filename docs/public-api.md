@@ -40,9 +40,9 @@ for section in extract_exercise(
     output_dir=None,
     model_dir="/path/to/paddle/official_models",
     vl_rec_backend="vllm-server",
-    vl_rec_server_url="http://localhost:8080/v1",
+    vl_rec_server_url="http://127.0.0.1:8081/v1",
     vl_rec_max_concurrency=4,
-    vl_rec_api_model_name="PaddleOCR-VL-1.6-0.9B",
+    vl_rec_api_model_name="PaddleOCR-VL-1.8-0.9B",
     toc_ocr_engine="onnxruntime",  # 可选：目录页 OCR 单独使用的引擎
     toc_ocr_device="cpu",          # 可选：None 时沿用正文 OCR 设备
 ):
@@ -62,7 +62,7 @@ sections = list(extract_exercise_from_markdown(
 `match_answers` 使用的固定 JSON section 保留返回，其他最终没有习题的节点过滤掉。
 `write_outputs=True` 且给 `output_dir`
 时会额外写出每节 md / section JSON / report.json，不写总的 exercises.json。OCR 需要本地 vllm-server
-（默认 `http://localhost:8080/v1`；llama.cpp+GGUF 已弃用，见“OCR 后端”），`toc_forge` 为本地依赖，
+（默认 `http://127.0.0.1:8081/v1`；llama.cpp+GGUF 已弃用，见“OCR 后端”），`toc_forge` 为本地依赖，
 安装时若 pip 找不到可先 `--no-deps` 再用已有环境。`model_dir` 不内置机器
 路径：显式传入，或设置环境变量 `EXERCISE_EXTRACTOR_MODEL_DIR`。旧接口名
 `extract_pdf` 保留为别名（后续移除）；`vl_server_url`/`vl_model` 为 OCR
@@ -135,4 +135,4 @@ CLI 只审校习题节点；答案章节不再单独调用 LLM，因为习题 Ma
 开启 `--review` 时 CLI 默认输出 INFO 日志，可看到每个小节的开始/完成、模型轮次、
 SymPy 工具调用和质量警告；日志不会输出题目正文或 API key。
 
-依赖：`pymupdf`、`toc_forge`、`paddleocr`（PaddleOCRVL）、`filelock`、`pylatexenc`、`cv2`、`numpy`、`Pillow`。目录识别可通过显式参数或 `TOC_FORGE_API_BASE_URL` / `TOC_FORGE_API_KEY`（兼容 Aliyun/OpenAI 环境变量）配置 OpenAI-compatible 服务；正文 OCR 默认连接本地 vllm-server（8080）。Web 状态探测使用 `[web]` extra 中的 `httpx`。
+依赖：`pymupdf`、`toc_forge`、`paddleocr`（PaddleOCRVL）、`filelock`、`pylatexenc`、`cv2`、`numpy`、`Pillow`。目录识别可通过显式参数或 `TOC_FORGE_API_BASE_URL` / `TOC_FORGE_API_KEY`（兼容 Aliyun/OpenAI 环境变量）配置 OpenAI-compatible 服务；正文 OCR 默认连接本地 vllm-server（8081）。Web 状态探测使用 `[web]` extra 中的 `httpx`。

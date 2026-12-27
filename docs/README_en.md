@@ -18,23 +18,21 @@ Extract structured exercises from mathematics textbooks, exercise books, and exa
 Python 3.10 or newer is required. Install the lightweight Markdown parser and matcher with the base package:
 
 ```bash
-python -m pip install -e .
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -e .
+source .venv/bin/activate
 ```
 
-PDF/image recognition, OCR, and image storage dependencies are optional. Install them only for document extraction:
-
-```bash
-python -m pip install -e ".[extraction]"
-```
-
-Table-of-contents recognition also depends on `toc_forge`. Clone it next to the `exercise_extractor` directory and install it from the local checkout:
+PDF and image extraction use PaddleOCR 3.8 with the `doc-parser` extra. Use Python 3.12 for the full setup because the local `toc_forge` dependency requires Python 3.12 or later. Clone it next to `exercise_extractor` if needed and install the dependencies into the project environment:
 
 ```bash
 git clone https://github.com/electroniccc/toc_forge ../toc_forge
-python -m pip install ../toc_forge
+uv pip install --python .venv/bin/python -e '.[extraction,web]' '../toc_forge[onnx-cpu]' 'paddlepaddle>=3.2.1'
 ```
 
-OCR for PDFs and images also requires a PaddleOCR-VL model and a local vLLM service. The default service URL is `http://localhost:8080/v1`. Table-of-contents recognition requires `toc_forge` and an OpenAI-compatible model service. Set the model directory with `--model_dir` or `EXERCISE_EXTRACTOR_MODEL_DIR`. Configure the table-of-contents service with `--toc-api-base-url` and `--toc-api-key`, or with the `TOC_FORGE_API_BASE_URL` and `TOC_FORGE_API_KEY` environment variables.
+The `extraction` extra requires OpenAI Python SDK `>=1.63,<3` because `toc_forge` passes an `httpx.Timeout` object to the SDK. If table-of-contents recognition reports `Invalid timeout` or a missing `_state` attribute on `SyncHttpxClientWrapper`, reinstall the extra in the project’s `.venv` and restart the Web UI. [Troubleshooting commands](ocr-and-storage.md#目录识别-sdk-兼容性)
+
+PaddleOCR-VL 1.8 runs PP-DocLayoutV4 locally and sends recognition requests to the vLLM service. The default service URL is `http://127.0.0.1:8081/v1`. Table-of-contents recognition requires `toc_forge` and an OpenAI-compatible model service. Set the model directory with `--model_dir` or `EXERCISE_EXTRACTOR_MODEL_DIR`. Configure the table-of-contents service with `--toc-api-base-url` and `--toc-api-key`, or with the `TOC_FORGE_API_BASE_URL` and `TOC_FORGE_API_KEY` environment variables. [PaddleOCR-VL setup and usage](https://www.paddleocr.ai/latest/version3.x/pipeline_usage/PaddleOCR-VL.html)
 
 ## Command-line usage
 
@@ -114,10 +112,10 @@ Run `python -m exercise_extractor --help` to see the options. The main options a
 | `--doc_type` | Document type: `textbook` (default), `exercise_book`, or `exampaper`. |
 | `--model_dir` | PaddleOCR/toc_forge model directory; can also be set with `EXERCISE_EXTRACTOR_MODEL_DIR`. |
 | `--hash` | Print the input file hash and exit. |
-| `--vl_server_url` | OCR inference service URL; defaults to `http://localhost:8080/v1`. This legacy option sets `vl_rec_server_url`. |
+| `--vl_server_url` | OCR inference service URL; defaults to `http://127.0.0.1:8081/v1`. This legacy option sets `vl_rec_server_url`. |
 | `--vl_rec_backend` | PaddleOCR-VL recognition backend; defaults to `vllm-server`. |
 | `--vl_rec_max_concurrency` | Maximum concurrent OCR requests; defaults to `4`. |
-| `--vl_rec_api_model_name` | Model name on the OCR service; defaults to `PaddleOCR-VL-1.6-0.9B`. |
+| `--vl_rec_api_model_name` | Model name on the OCR service; defaults to `PaddleOCR-VL-1.8-0.9B`. |
 | `--vl_rec_api_key` (alias: `--vl-rec-api-key`) | API key for the PaddleOCR-VL inference service; usually unnecessary for a local server. |
 | `--vl_model` | Model name for output post-processing; this is not the OCR inference service model. |
 | `--ocr-device`, `--ocr-engine` | Device and inference engine for PaddleOCR-VL and table-of-contents OCR, such as `gpu`, `cpu`, `paddle`, or `onnxruntime`. |
@@ -169,9 +167,7 @@ This project is licensed under the [Apache License 2.0](../LICENSE).
 Install the optional web dependencies and run the local extractor workspace:
 
 ```bash
-python -m pip install -e ".[web,extraction]"
-python -m pip install '../toc_forge[onnx-cpu]'
-python -m exercise_extractor.web_app
+.venv/bin/python -m exercise_extractor.web_app
 ```
 
 The app binds to `127.0.0.1:8765`. Upload one PDF or a group of page images, choose the document type, preview the extracted sections, and download an offline ZIP. OCR uses the model, PaddleOCR-VL, and table-of-contents settings documented above.

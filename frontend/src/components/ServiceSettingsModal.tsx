@@ -340,10 +340,10 @@ export default function ServiceSettingsModal({
               children: (
                 <div className="settings-fields-grid">
                   <Field label="vLLM Server 地址" name="vl_rec_server_url">
-                    <Input placeholder="http://127.0.0.1:8080/v1" />
+                    <Input placeholder="http://127.0.0.1:8081/v1" />
                   </Field>
                   <Field label="正文 OCR 模型名" name="vl_rec_api_model_name">
-                    <Input placeholder="PaddleOCR-VL-1.6-0.9B" />
+                    <Input placeholder="PaddleOCR-VL-1.8-0.9B" />
                   </Field>
                   {secretInput("vl_rec_api_key", "正文 OCR API Key")}
                   <Field label="最大并发数" name="vl_rec_max_concurrency">
